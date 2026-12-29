@@ -11,20 +11,61 @@ public class Main {
     // constants
     public static final String OVERLAY_PERMISSION_KEY = "OVERLAY_PERMISSION_KEY";
 
+    static boolean libLoaded = false;
+
     //Load lib
     static {
-        // When you change the lib name, change also on Android.mk file
-        // Both must have same name
-        System.loadLibrary("GameHelper");
+        // Loading must never fail class init: an Error escaping <clinit>
+        // crashes whatever called us (game startup). Log and continue;
+        // Start() checks libLoaded before touching natives.
+        try {
+            System.loadLibrary("GameHelper");
+            libLoaded = true;
+            ModLog.i("Main.<clinit> libGameHelper.so loaded OK");
+        } catch (Throwable t) {
+            libLoaded = false;
+            ModLog.e("Main.<clinit> System.loadLibrary(GameHelper) FAILED", t);
+        }
     }
 
     public static void Start(Context context) {
-        CrashHandler.init(context, false);
-        Intent intent = new Intent(context, Launcher.class);
-        intent.putExtra(OVERLAY_PERMISSION_KEY, Utils.CheckOverlayPermissions(context));
-        if (!Utils.CheckOverlayPermissions(context)){
-            Utils.RequestOverlayPermissions(context);
+        ModLog.init(context);
+        ModLog.i("Main.Start() entered, libLoaded=" + libLoaded
+                + " pkg=" + (context != null ? context.getPackageName() : "null"));
+        if (!libLoaded) {
+            ModLog.e("Main.Start() aborting: libGameHelper.so not loaded, "
+                    + "native registrations (Menu.Init etc.) unavailable. "
+                    + "Check native log for JNI_OnLoad failure.");
+            return;
         }
-        context.startService(intent);
+        try {
+            CrashHandler.init(context, false);
+            ModLog.i("Main.Start() CrashHandler installed");
+        } catch (Throwable t) {
+            ModLog.e("Main.Start() CrashHandler.init failed (continuing)", t);
+        }
+        boolean overlayGranted = false;
+        try {
+            overlayGranted = Utils.CheckOverlayPermissions(context);
+        } catch (Throwable t) {
+            ModLog.e("Main.Start() CheckOverlayPermissions threw", t);
+        }
+        ModLog.i("Main.Start() overlay permission granted=" + overlayGranted);
+        if (!overlayGranted) {
+            try {
+                Utils.RequestOverlayPermissions(context);
+                ModLog.i("Main.Start() requested overlay permission (settings page)");
+            } catch (Throwable t) {
+                ModLog.e("Main.Start() RequestOverlayPermissions threw", t);
+            }
+        }
+        try {
+            Intent intent = new Intent(context, Launcher.class);
+            intent.putExtra(OVERLAY_PERMISSION_KEY, overlayGranted);
+            context.startService(intent);
+            ModLog.i("Main.Start() Launcher service start requested, overlayExtra=" + overlayGranted);
+        } catch (Throwable t) {
+            ModLog.e("Main.Start() startService(Launcher) FAILED", t);
+        }
     }
 }
