@@ -25,11 +25,13 @@
 #include "Menu/JNILoader.hpp"
 #include "Menu/Setup.hpp"
 #include "Hacks/Hooks.hpp"
+#include "Hacks/ImGuiOverlay.hpp"
 
 //Target lib here
 #define IL2CPP_MODULE OBFUSCATE("libil2cpp.so")
 
 std::atomic<bool> g_UnityReady{false};
+JavaVM* g_vm = nullptr;
 
 void *hack_thread(void *) {
     LOGI(OBFUSCATE("pthread created"));
@@ -60,6 +62,16 @@ void *hack_thread(void *) {
     // Start hooks (none needed for read-only ESP)
     LOGI(OBFUSCATE("Starting hooks"));
     Hooks::InitHooks();
+
+    // Register TouchBridge natives from hack_thread in case JNI_OnLoad wasn't called
+    if (g_vm) {
+        JNIEnv *env;
+        if (g_vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+            ImGuiOverlay::RegisterTouchBridge(env);
+            g_vm->DetachCurrentThread();
+        }
+    }
+
     return NULL;
 }
 
@@ -84,6 +96,11 @@ JNI_OnLoad(JavaVM *vm, void *reserved) {
 
     if (RegisterMenu(env) != 0)
         return JNI_ERR;
+
+    // Store JavaVM pointer for use in hack_thread
+    g_vm = vm;
+
+    ImGuiOverlay::RegisterTouchBridge(env);
 
     return JNI_VERSION_1_6;
 }

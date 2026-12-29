@@ -1,10 +1,12 @@
 //
-// Strike Ops ESP - ESP reads live state by name, no hooks required
+// Strike Ops Ultimate - installs the ImGui eglSwapBuffers overlay hook.
+// ESP/features read live state by name; no game-method hooks required.
 //
 
 #include "Hooks.hpp"
+#include "ImGuiOverlay.hpp"
 
 
 void Hooks::InitHooks() {
-    LOGI(OBFUSCATE("Strike Ops ESP initialized"));
+    ImGuiOverlay::Install();
 }

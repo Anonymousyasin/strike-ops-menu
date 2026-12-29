@@ -1,23 +1,15 @@
 //
-// Strike Ops ESP - visuals
+// Strike Ops Ultimate - ImGui ESP drawing
 //
 
 #ifndef IL2CPPANDROID_VISUALS_HPP
 #define IL2CPPANDROID_VISUALS_HPP
 
-#include "Includes/Draw.hpp"
-#include "Hacks/Vars.h"
-#include "Includes/Logger.h"
-#include "Includes/obfuscate.h"
-#include "UnityResolve/UnityResolve.hpp"
+#include "ImGui/imgui.h"
 
 class Visuals {
 public:
-    static void Update(Draw draw, int screenWidth, int screenHeight);
-    static void DrawEspEntities(Draw draw, int screenWidth, int screenHeight);
-
-private:
-    using Unity = UnityResolve::UnityType;
+    static void DrawEsp(ImDrawList* dl, int screenW, int screenH);
 };
 
 #endif //IL2CPPANDROID_VISUALS_HPP

@@ -8,13 +8,13 @@
 bool iconValid, settingsValid, initValid;
 
 void Init(JNIEnv *env, jobject thiz, jobject ctx, jobject title, jobject bottomTitle){
-    Menu::setText(env, title, OBFUSCATE("<b>-=[ SPARTA MENU ]=-</b>"));
-    Menu::setText(env, bottomTitle, OBFUSCATE("<b>- Built with Sparta IDE -</b>"));
+    Menu::setText(env, title, OBFUSCATE("<b>Strike Ops Ultimate</b>"));
+    Menu::setText(env, bottomTitle, OBFUSCATE("<b>Tap gear to open ImGui menu</b>"));
 
     // Set Colored Text
     // setText(env, title, OBFUSCATE("<b><p style=\"color:green\">Sparta Menu</p></b>"));
 
-    Menu::showToast(env,ctx,OBFUSCATE("Sparta Menu loaded"),ToastLength::LENGTH_LONG);
+    Menu::showToast(env,ctx,OBFUSCATE("Strike Ops Ultimate loaded - tap gear"),ToastLength::LENGTH_LONG);
 
     // Set Colored Toast
     //Toast(env,ctx,OBFUSCATE("<b><font color=lime>Modded by Nik2143 - Exclusive on www.Platinmods.com</font></b>"),ToastLength::LENGTH_LONG);

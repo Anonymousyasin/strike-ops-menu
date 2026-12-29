@@ -74,6 +74,10 @@ public class Launcher extends Service {
     private void UpdateMenuVisibility() {
         menu.setModMenuVisibility(!isNotInGame());
         menu.setEspLayoutVisibility(!isNotInGame());
+        try {
+            menu.syncTouchBridge();
+        } catch (Throwable ignored) {
+        }
     }
 
     //Destroy our View

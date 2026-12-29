@@ -6,10 +6,9 @@
 
 
 void FeatureModule::OnDraw(JNIEnv *env, jclass clazz, jobject draw_view, jobject canvas) {
-    Draw draw(env, draw_view, canvas);
-    if (draw.isValid()) {
-        Visuals::Update(draw, draw.getWidth(), draw.getHeight());
-    }
+    // ESP now renders through the ImGui overlay (eglSwapBuffers).
+    // The Java canvas view is kept only as a transparent shell.
+    (void)env; (void)clazz; (void)draw_view; (void)canvas;
 }
 
 jstring FeatureModule::GetFeatureList(JNIEnv *env, jobject context) {

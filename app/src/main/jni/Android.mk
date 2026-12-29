@@ -19,7 +19,7 @@ LOCAL_CFLAGS := -w -s -Wno-error=format-security -fvisibility=hidden -fpermissiv
 LOCAL_CPPFLAGS := -w -s -Wno-error=format-security -fvisibility=hidden -Werror -std=c++20
 LOCAL_CPPFLAGS += -Wno-error=c++11-narrowing -fpermissive -Wall -fexceptions
 LOCAL_LDFLAGS += -Wl,--gc-sections,--strip-all,-llog
-LOCAL_LDLIBS := -llog -landroid -lEGL -lGLESv2
+LOCAL_LDLIBS := -llog -landroid -lEGL -lGLESv2 -lGLESv3 -ldl
 LOCAL_ARM_MODE := arm
 
 LOCAL_C_INCLUDES += $(LOCAL_PATH)
@@ -38,6 +38,13 @@ LOCAL_SRC_FILES := $(LOCAL_PATH)/Main.cpp \
     $(LOCAL_PATH)/KittyMemory/KittyUtils.cpp \
     $(LOCAL_PATH)/Hacks/Hooks.cpp \
     $(LOCAL_PATH)/Hacks/Visuals.cpp \
+    $(LOCAL_PATH)/Hacks/Entities.cpp \
+    $(LOCAL_PATH)/Hacks/Features.cpp \
+    $(LOCAL_PATH)/Hacks/ImGuiOverlay.cpp \
+    $(LOCAL_PATH)/ImGui/imgui.cpp \
+    $(LOCAL_PATH)/ImGui/imgui_draw.cpp \
+    $(LOCAL_PATH)/ImGui/imgui_tables.cpp \
+    $(LOCAL_PATH)/ImGui/imgui_widgets.cpp \
     $(LOCAL_PATH)/Menu/Setup.cpp \
 
 # Sparta: single layout, no flavor mechanism (Setup.cpp lives in main/jni/Menu)

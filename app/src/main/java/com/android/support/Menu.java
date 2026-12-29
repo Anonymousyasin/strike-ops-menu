@@ -70,6 +70,9 @@ public class Menu extends BaseMenu {
 
     // ----------- Components ------------
     DrawView drawView;
+    TouchBridge touchBridge;
+    WindowManager.LayoutParams bridgeParams;
+    boolean bridgeTouchableState = false;
     ISwitch iSwitch;
     ISlider iSlider;
     IButton iButton;
@@ -89,6 +92,7 @@ public class Menu extends BaseMenu {
         super(context);
         com.android.support.components.Colors.refresh(); // apply accent preset
         drawView    = new DrawView(getContext);
+        touchBridge = new TouchBridge(getContext);
         InitComponent(context);
     }
 
@@ -150,6 +154,7 @@ public class Menu extends BaseMenu {
 
         //********** Bottom Text **********
         TextView _bottomText = new TextView(context);
+        _bottomText_ref = _bottomText;
         _bottomText.setEllipsize(TextUtils.TruncateAt.MARQUEE);
         _bottomText.setMarqueeRepeatLimit(-1);
         _bottomText.setSingleLine(true);
@@ -164,28 +169,18 @@ public class Menu extends BaseMenu {
 
         //********** Minimize **********
         TextView _minimize = new TextView(context);
-        _minimize.setText("▶ ");
+        _minimize.setText("⚙ ");
         _minimize.setTextColor(Colors.TEXT_COLOR);
         _minimize.setTypeface(Typeface.DEFAULT_BOLD);
         _minimize.setTextSize(20.0f);
         _minimize.setPadding(10, 0, 0, 0);
         _minimize.setGravity(Gravity.CENTER_VERTICAL);
         _minimize.setOnClickListener(v -> {
-            if (isExpanded) {
-                isExpanded = false;
-                __scrollViewMenu.setVisibility(View.GONE);
-                __frameLayout.setAlpha(0.2f);
-
-                _bottomText.setVisibility(View.GONE);
-                _minimize.setText("▶ ");
-
-            } else {
-                isExpanded = true;
-                __scrollViewMenu.setVisibility(View.VISIBLE);
-                __frameLayout.setAlpha(1f);
-
-                _bottomText.setVisibility(View.VISIBLE);
-                _minimize.setText("▼ ");
+            // Gear pill toggles the ImGui menu (ESP draws through ImGui now).
+            try {
+                TouchBridge.toggleMenu();
+                syncTouchBridge();
+            } catch (Throwable ignored) {
             }
         });
 
@@ -220,26 +215,17 @@ public class Menu extends BaseMenu {
 
     @Override
     public void ShowMenu() {
-        __frameLayout.addView(__mRootContainer);
-        __featureContainer.removeAllViews();
-        tabPages.clear();
-        String featureJson = null;
-        try {
-            featureJson = GetFeatureList();
-        } catch (Throwable t) {
-            Log.e(TAG, "GetFeatureList failed (native lib not ready?)", t);
+        // ImGui is the UI now. Keep only the small floating gear pill
+        // (title bar) visible; the old Java feature list is retired.
+        if (__mRootContainer.getParent() == null) {
+            __frameLayout.addView(__mRootContainer);
         }
-        if (featureJson == null || featureJson.isEmpty()) {
-            iTextView.add(__featureContainer,
-                    "⚠️ Native features unavailable.\nThe menu UI loaded, but the game's "
-                    + "native library isn't attached — install this as a mod inside a "
-                    + "target app to see features.");
-            com.android.support.components.SpartanAnim.popIn(__mRootContainer);
-            return;
-        }
-        featureList(featureJson, __featureContainer);
+        if (__scrollViewMenu != null) __scrollViewMenu.setVisibility(View.GONE);
+        if (_bottomText_ref != null) _bottomText_ref.setVisibility(View.GONE);
         com.android.support.components.SpartanAnim.popIn(__mRootContainer);
     }
+
+    private TextView _bottomText_ref;
 
     private native void Init(Context context, TextView title, TextView subTitle);
 
@@ -271,6 +257,24 @@ public class Menu extends BaseMenu {
         canvasParams.x = 0;
         canvasParams.y = 0;
         if (drawView.getParent() == null) mWindowManager.addView(drawView, canvasParams);
+        // Full-screen ImGui touch bridge (touchable only while menu open).
+        bridgeParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                mType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL |
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE |
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+        );
+        bridgeParams.gravity = Gravity.TOP | Gravity.START;
+        bridgeParams.x = 0;
+        bridgeParams.y = 0;
+        if (touchBridge != null && touchBridge.getParent() == null) {
+            mWindowManager.addView(touchBridge, bridgeParams);
+        }
         if (__frameLayout.getParent() == null) mWindowManager.addView(__frameLayout, vmParams);
         overlayRequired = true;
     }
@@ -535,6 +539,28 @@ public class Menu extends BaseMenu {
         return !isExpanded;
     }
 
+    public void syncTouchBridge() {
+        if (touchBridge == null || bridgeParams == null || mWindowManager == null) return;
+        if (touchBridge.getParent() == null) return;
+        boolean open = false;
+        try {
+            open = TouchBridge.isMenuOpen();
+        } catch (Throwable ignored) {
+        }
+        if (open == bridgeTouchableState) return;
+        bridgeTouchableState = open;
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL |
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (!open) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        bridgeParams.flags = flags;
+        try {
+            mWindowManager.updateViewLayout(touchBridge, bridgeParams);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public void setModMenuVisibility(boolean visible){
         if (__frameLayout != null) {
             __frameLayout.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
@@ -555,6 +581,9 @@ public class Menu extends BaseMenu {
         }
         if (drawView != null && mWindowManager != null  && drawView.getParent()!=null) {
             mWindowManager.removeView(drawView);
+        }
+        if (touchBridge != null && mWindowManager != null && touchBridge.getParent() != null) {
+            mWindowManager.removeView(touchBridge);
         }
     }
 }
