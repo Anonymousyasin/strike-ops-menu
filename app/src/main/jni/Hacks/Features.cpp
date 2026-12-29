@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -386,7 +387,7 @@ void Features_Apply(int screenW, int screenH) {
             Unity::Vector3 camPos = Ent::CameraPos();
             float cx = screenW * 0.5f, cy = screenH * 0.5f;
             float bestDist = v.aimFov;
-            Unity::Vector3 bestPos{};
+            Unity::Vector3 aim;
             bool found = false;
             for (const auto& e : Ent::List()) {
                 if (e.kind == 2 || !e.obj) continue;
@@ -400,23 +401,9 @@ void Features_Apply(int screenW, int screenH) {
                 if (!Ent::WorldToScreen(aim, screenW, screenH, sp)) continue;
                 float dx = sp.x - cx, dy = sp.y - cy;
                 float d = std::sqrt(dx * dx + dy * dy);
-                if (d < bestDist) { bestDist = d; bestPos = aim; found = true; }
+                if (d < bestDist) { bestDist = d; aim = Unity::Vector3(e.feet.x, e.feet.y + h, e.feet.z); found = true; }
             }
-            Unity::Vector3 aim;
-if (found) {
-                aim = Unity::Vector3(e.feet.x, e.feet.y + h, e.feet.z);
-                if (e.kind == 0 && v.aimBone == 0) {
-                    void* bt = Ent::EnemyBoneTransform(e.obj, 10); // Head
-                    if (bt) aim = Ent::TransformPos(bt);
-                }
-                if (e.kind == 0 && v.aimBone == 1) {
-                    void* bt = Ent::EnemyBoneTransform(e.obj, 9); // Chest
-                    if (bt) aim = Ent::TransformPos(bt);
-                }
-                if (e.kind == 0 && v.aimBone == 2) {
-                    void* bt = Ent::EnemyBoneTransform(e.obj, 2); // Feet
-                    if (bt) aim = Ent::TransformPos(bt);
-                }
+            if (found) {
                 float dx = aim.x - camPos.x;
                 float dy = aim.y - camPos.y;
                 float dz = aim.z - camPos.z;
