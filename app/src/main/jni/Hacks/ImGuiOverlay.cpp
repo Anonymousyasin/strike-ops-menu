@@ -127,7 +127,7 @@ void InitRenderer(ImGuiIO& io, int fbW) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-    io.Fonts->SetTexID(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(g_fontTex)));
+    io.Fonts->SetTexID(reinterpret_cast<ImTextureID>(reinterpret_cast<void*>(static_cast<intptr_t>(g_fontTex))));
     g_inited = true;
 }
 
@@ -188,15 +188,14 @@ void RenderDrawData(ImDrawData* drawData, int fbW, int fbH) {
         for (int i = 0; i < cmdList->CmdBuffer.Size; ++i) {
             const ImDrawCmd* cmd = &cmdList->CmdBuffer[i];
             if (cmd->UserCallback) continue;
-            GLuint tex = static_cast<GLuint>(reinterpret_cast<uintptr_t>(cmd->TextureId));
+            GLuint tex = static_cast<GLuint>(reinterpret_cast<intptr_t>(cmd->TextureId));
             glBindTexture(GL_TEXTURE_2D, tex);
             glScissor(static_cast<GLint>(cmd->ClipRect.x),
                       static_cast<GLint>(fbH - cmd->ClipRect.w),
                       static_cast<GLint>(cmd->ClipRect.z - cmd->ClipRect.x),
                       static_cast<GLint>(cmd->ClipRect.w - cmd->ClipRect.y));
-            glDrawElementsBaseVertex(GL_TRIANGLES, cmd->ElemCount, GL_UNSIGNED_SHORT,
-                                     reinterpret_cast<void*>(static_cast<uintptr_t>(cmd->IdxOffset * sizeof(ImDrawIdx))),
-                                     static_cast<GLint>(cmd->VtxOffset));
+            glDrawElements(GL_TRIANGLES, cmd->ElemCount, GL_UNSIGNED_SHORT,
+                                     reinterpret_cast<void*>(static_cast<uintptr_t>(cmd->IdxOffset * sizeof(ImDrawIdx))));
         }
     }
 
@@ -384,19 +383,22 @@ void DrawMenu(int fbW, int fbH) {
 uint64_t g_lastTouchSeq = 0;
 
 void FeedTouch(int fbW, int fbH) {
-    TouchShared snap;
+    float x, y, vw, vh; int action; uint64_t seq;
     {
         std::lock_guard<std::mutex> lk(g_touch.m);
-        snap = g_touch;
+        x = g_touch.x; y = g_touch.y;
+        vw = g_touch.vw; vh = g_touch.vh;
+        action = g_touch.action;
+        seq = g_touch.seq;
     }
-    if (snap.seq == g_lastTouchSeq || snap.vw <= 0.f || snap.vh <= 0.f) return;
-    g_lastTouchSeq = snap.seq;
+    if (seq == g_lastTouchSeq || vw <= 0.f || vh <= 0.f) return;
+    g_lastTouchSeq = seq;
     ImGuiIO& io = ImGui::GetIO();
-    float mx = snap.x * static_cast<float>(fbW) / snap.vw;
-    float my = snap.y * static_cast<float>(fbH) / snap.vh;
+    float mx = x * static_cast<float>(fbW) / vw;
+    float my = y * static_cast<float>(fbH) / vh;
     io.AddMousePosEvent(mx, my);
-    if (snap.action == 0) io.AddMouseButtonEvent(0, true);
-    else if (snap.action == 2) io.AddMouseButtonEvent(0, false);
+    if (action == 0) io.AddMouseButtonEvent(0, true);
+    else if (action == 2) io.AddMouseButtonEvent(0, false);
 }
 
 void RenderFrame(int fbW, int fbH) {
