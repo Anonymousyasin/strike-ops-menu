@@ -120,14 +120,6 @@ uintptr_t Off(const char* cls, const char* field, uintptr_t fallback) {
             if (f->offset > 0) off = static_cast<uintptr_t>(f->offset);
         }
     }
-    if (off == fallback) {
-        // Fallback: try UnityEngine.CoreModule.dll for classes not in Assembly-CSharp.dll
-        if (auto* core = UnityResolve::Get("UnityEngine.CoreModule.dll")) {
-            if (auto* f = core->Get<UnityResolve::Field>(cls, field)) {
-                if (f->offset > 0) off = static_cast<uintptr_t>(f->offset);
-            }
-        }
-    }
     g_fieldCache[key] = off;
     return off;
 }
