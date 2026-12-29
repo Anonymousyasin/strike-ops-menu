@@ -13,7 +13,7 @@
 #include <cstdio>
 #include <string>
 
-#include "imgui_internal.h"
+#include "../ImGui/imgui_internal.h"
 
 namespace {
 
