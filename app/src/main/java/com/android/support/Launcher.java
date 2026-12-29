@@ -14,6 +14,9 @@ import org.lsposed.lsparanoid.Obfuscate;
 public class Launcher extends Service {
 
     Menu menu;
+    private boolean menuStarted = false;
+    private Handler visibilityHandler;
+    private Runnable visibilityRunnable;
 
     //When this Class is called the code in this function will be executed
     @Override
@@ -23,18 +26,29 @@ public class Launcher extends Service {
     }
 
     private void startMenu() {
-        if (menu != null) {
-            menu.SetWindowManagerWindowService();
+        if (menu == null) return;
+        // onStartCommand() can fire repeatedly for the same service
+        // instance. Re-running the setup re-adds views that already
+        // have a parent (IllegalStateException crash in ShowMenu)
+        // and leaks one polling loop per call, so only start once.
+        if (menuStarted) {
             menu.ShowMenu();
-
-            final Handler handler = new Handler();
-            handler.post(new Runnable() {
-                public void run() {
-                    UpdateMenuVisibility();
-                    handler.postDelayed(this, 1000);
-                }
-            });
+            return;
         }
+        menuStarted = true;
+        menu.SetWindowManagerWindowService();
+        menu.ShowMenu();
+
+        visibilityHandler = new Handler();
+        visibilityRunnable = new Runnable() {
+            public void run() {
+                UpdateMenuVisibility();
+                if (menuStarted) {
+                    visibilityHandler.postDelayed(this, 1000);
+                }
+            }
+        };
+        visibilityHandler.post(visibilityRunnable);
     }
 
     private void pollForPermissionGrant(Context context) {
@@ -83,8 +97,12 @@ public class Launcher extends Service {
     //Destroy our View
     @Override
     public void onDestroy() {
+        menuStarted = false;
+        if (visibilityHandler != null && visibilityRunnable != null) {
+            visibilityHandler.removeCallbacks(visibilityRunnable);
+        }
         super.onDestroy();
-        menu.onDestroy();
+        if (menu != null) menu.onDestroy();
     }
 
     //Same as above so it wont crash in the background and therefore use alot of Battery life

@@ -217,8 +217,22 @@ public class Menu extends BaseMenu {
     public void ShowMenu() {
         // ImGui is the UI now. Keep only the small floating gear pill
         // (title bar) visible; the old Java feature list is retired.
-        if (__mRootContainer.getParent() == null) {
-            __frameLayout.addView(__mRootContainer);
+        // Idempotent attach: ShowMenu() can be called again on every
+        // onStartCommand, and addView() on a child that already has a
+        // parent throws IllegalStateException ("The specified child
+        // already has a parent") -> crash in Launcher.startMenu.
+        if (__mRootContainer != null && __frameLayout != null
+                && __mRootContainer.getParent() != __frameLayout) {
+            android.view.ViewParent parent = __mRootContainer.getParent();
+            if (parent instanceof ViewGroup) {
+                try {
+                    ((ViewGroup) parent).removeView(__mRootContainer);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (__mRootContainer.getParent() == null) {
+                __frameLayout.addView(__mRootContainer);
+            }
         }
         if (__scrollViewMenu != null) __scrollViewMenu.setVisibility(View.GONE);
         if (_bottomText_ref != null) _bottomText_ref.setVisibility(View.GONE);
@@ -298,7 +312,11 @@ public class Menu extends BaseMenu {
         vmParams.y = POS_Y;
 
         mWindowManager = ((Activity) getContext).getWindowManager();
-        mWindowManager.addView(__frameLayout, vmParams);
+        // Same double-attach guard as the window-service path: re-adding
+        // an already-attached view throws IllegalStateException.
+        if (__frameLayout.getParent() == null) {
+            mWindowManager.addView(__frameLayout, vmParams);
+        }
     }
 
     private View.OnTouchListener onTouchListener() {
