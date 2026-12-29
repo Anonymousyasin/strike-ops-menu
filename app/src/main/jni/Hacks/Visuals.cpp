@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <string>
 
+#include "imgui_internal.h"
+
 namespace {
 
 using Unity = UnityResolve::UnityType;
