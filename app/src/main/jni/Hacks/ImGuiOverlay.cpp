@@ -482,8 +482,64 @@ bool IsMenuOpen() { return g_menuOpen.load(std::memory_order_acquire); }
 void SetMenuOpen(bool open) { g_menuOpen.store(open, std::memory_order_release); }
 void ToggleMenu() { g_menuOpen.store(!g_menuOpen.load(std::memory_order_acquire), std::memory_order_release); }
 
-int RegisterTouchBridge(JNIEnv* env) {
+// FindClass() resolves through the calling thread's class loader. On
+// hack_thread (AttachCurrentThread) there is no app class loader, so
+// FindClass fails and leaves a pending ClassNotFoundException that
+// then throws in that thread -> FATAL EXCEPTION [Thread-23] crash.
+// Fall back to the Application's class loader via Class.forName, and
+// always clear any pending exception before returning.
+namespace {
+
+std::atomic<bool> g_touchBridgeRegistered{false};
+
+jclass FindTouchBridgeClass(JNIEnv* env) {
+    // Fast path: works in JNI_OnLoad (loadLibrary caller's loader).
     jclass clazz = env->FindClass(OBFUSCATE("com/android/support/TouchBridge"));
+    if (clazz) return clazz;
+    env->ExceptionClear();
+
+    // Fallback for attached native threads: Application class loader.
+    auto bail = [&]() -> jclass {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return nullptr;
+    };
+
+    jclass activityThread = env->FindClass(OBFUSCATE("android/app/ActivityThread"));
+    if (!activityThread) return bail();
+    jmethodID currentApp = env->GetStaticMethodID(
+        activityThread, OBFUSCATE("currentApplication"), OBFUSCATE("()Landroid/app/Application;"));
+    if (!currentApp) return bail();
+    jobject app = env->CallStaticObjectMethod(activityThread, currentApp);
+    if (!app || env->ExceptionCheck()) return bail();
+
+    jclass appClass = env->GetObjectClass(app);
+    if (!appClass) return bail();
+    jmethodID getLoader = env->GetMethodID(
+        appClass, OBFUSCATE("getClassLoader"), OBFUSCATE("()Ljava/lang/ClassLoader;"));
+    if (!getLoader) return bail();
+    jobject loader = env->CallObjectMethod(app, getLoader);
+    if (!loader || env->ExceptionCheck()) return bail();
+
+    jclass classClass = env->FindClass(OBFUSCATE("java/lang/Class"));
+    if (!classClass) return bail();
+    jmethodID forName = env->GetStaticMethodID(
+        classClass, OBFUSCATE("forName"),
+        OBFUSCATE("(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;"));
+    if (!forName) return bail();
+    jstring name = env->NewStringUTF(OBFUSCATE("com.android.support.TouchBridge"));
+    if (!name) return bail();
+    // initialize=false: TouchBridge <clinit> calls System.loadLibrary,
+    // which must not re-enter while we are inside JNI_OnLoad.
+    jobject cls = env->CallStaticObjectMethod(classClass, forName, name, JNI_FALSE, loader);
+    if (!cls || env->ExceptionCheck()) return bail();
+    return reinterpret_cast<jclass>(cls);
+}
+
+} // namespace
+
+int RegisterTouchBridge(JNIEnv* env) {
+    if (g_touchBridgeRegistered.load(std::memory_order_acquire)) return JNI_OK;
+    jclass clazz = FindTouchBridgeClass(env);
     if (!clazz) {
         LOGE(OBFUSCATE("TouchBridge class not found"));
         return JNI_ERR;
@@ -494,9 +550,11 @@ int RegisterTouchBridge(JNIEnv* env) {
         {OBFUSCATE("isMenuOpen"), OBFUSCATE("()Z"), reinterpret_cast<void*>(NativeIsOpen)},
     };
     if (env->RegisterNatives(clazz, methods, sizeof(methods) / sizeof(methods[0])) != 0) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
         LOGE(OBFUSCATE("Failed to register TouchBridge natives"));
         return JNI_ERR;
     }
+    g_touchBridgeRegistered.store(true, std::memory_order_release);
     LOGI(OBFUSCATE("TouchBridge registered"));
     return JNI_OK;
 }
