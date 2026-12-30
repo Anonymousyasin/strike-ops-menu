@@ -1,5 +1,16 @@
 //
 // Strike Ops Ultimate - entity resolution + cache
+// Offsets verified against the IL2CPP dump (dump.cs):
+//   GameBase: m_Player static 0x8, gameController static 0x18,
+//             enemyList 0x88 (Hashtable), sceneSpawnedEnemy 0xC0 (List<Enemy>),
+//             allBossOilDrums 0xC8 (List<BossOilDrum>)
+//   Enemy:    enemyTransform 0x30, hp 0xAC, name 0xB8, MaxHp 0x298
+//   AI:       factionNum 0xEC, CharacterDamageComponent 0x70, myTransform 0xF8
+//   CharacterDamage: hitPoints 0x40, initialHitPoints 0x44
+//   FPSPlayer: NPCRegistryComponent 0x98, CameraControlComponent 0x90
+//   NPCRegistry: Npcs 0x28 (List<AI>)
+//   CameraControl: mainCamera 0x130
+//   Hashtable: _buckets 0x10
 //
 
 #include "Entities.hpp"
@@ -10,6 +21,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -22,10 +35,28 @@ struct Bucket {
     void* key;
     void* val;
     int32_t hash_coll;
+    int32_t pad;
 };
 
+// IL2CPP array header: klass 0x0, monitor 0x8, bounds 0x10, max_length 0x18, data 0x20
+struct RawArray {
+    void* klass;
+    void* monitor;
+    void* bounds;
+    uintptr_t max_length;
+    void* data[1];
+};
+// IL2CPP List<T>: klass 0x0, monitor 0x8, _items 0x10, _size 0x18, _version 0x20
+struct RawList {
+    void* klass;
+    void* monitor;
+    RawArray* items;
+    int32_t size;
+    int32_t version;
+};
+
+std::atomic<bool> g_resolved{false};
 std::unordered_map<std::string, UnityResolve::Class*> g_classCache;
-std::unordered_map<std::string, UnityResolve::Method*> g_methodCache;
 std::unordered_map<std::string, uintptr_t> g_fieldCache;
 
 std::vector<void*> g_enemies;
@@ -34,62 +65,66 @@ std::vector<std::pair<void*, std::string>> g_loot;
 std::vector<Snapshot> g_snapshot;
 
 void* g_player = nullptr;
+void* g_gameController = nullptr;
 int g_debugFlags = 0;
-std::chrono::steady_clock::time_point g_lastRefresh{};
 
-UnityResolve::Method* g_getGameController = nullptr;
-UnityResolve::Method* g_getPlayer = nullptr;
-UnityResolve::Method* g_getTransformPos = nullptr;
-UnityResolve::Method* g_getTransformPosPlain = nullptr;
-UnityResolve::Method* g_componentGetTransform = nullptr;
-UnityResolve::Method* g_enemyGetBone = nullptr;
-uintptr_t g_hashtableBucketsOff = 0x10;
+UnityResolve::Method* g_getPosInjected = nullptr;
+UnityResolve::Method* g_getPosPlain = nullptr;
+UnityResolve::Method* g_getTransform = nullptr;
+UnityResolve::Method* g_enemyBone = nullptr;
+UnityResolve::Method* g_w2s1 = nullptr;
+UnityResolve::Method* g_w2s2 = nullptr;
 
-bool IsInstanceOf(void* obj, void* klassAddr) {
-    if (!obj || !klassAddr) return false;
-    void* cls = UnityResolve::Invoke<void*>("il2cpp_object_get_class", obj);
-    for (int d = 0; cls && d < 32; ++d) {
-        if (cls == klassAddr) return true;
-        cls = UnityResolve::Invoke<void*>("il2cpp_class_get_parent", cls);
-    }
-    return false;
-}
+UnityResolve::Field* g_staticPlayer = nullptr;
+UnityResolve::Field* g_staticController = nullptr;
 
 float Dist3(const Unity::Vector3& a, const Unity::Vector3& b) {
     float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-struct LootDef { const char* cls; const char* label; };
-const LootDef kLoot[] = {
-    {"AmmoPickup", "Ammo"},
-    {"HealthPickup", "Health"},
-    {"WeaponPickup", "Weapon"},
-    {"DrinkPickup", "Drink"},
-    {"FoodPickup", "Food"},
-    {"DropCandy", "Candy"},
-    {"SurvivalAirdropPickup", "Airdrop"},
-    {"WeaponSpawn", "Weapon Spawn"},
-};
-
-void AddListItems(void* listObj, uintptr_t fieldOff, void* klassAddr,
-                  std::unordered_set<uintptr_t>& seen, std::vector<void*>& out) {
-    if (!listObj || !fieldOff) return;
-    void* listPtr = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(listObj) + fieldOff);
-    if (!listPtr) return;
-    void* items = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(listPtr) + 0x10);
-    int32_t size = *reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(listPtr) + 0x18);
-    if (!items || size <= 0 || size > 8192) return;
-    auto* arr = reinterpret_cast<Unity::Array<void*>*>(items);
-    if (!arr->max_length || arr->max_length > 8192) return;
-    int n = size < static_cast<int32_t>(arr->max_length) ? size : static_cast<int32_t>(arr->max_length);
+void ReadListItems(void* listObj, std::vector<void*>& out) {
+    if (!listObj) return;
+    auto* list = reinterpret_cast<RawList*>(listObj);
+    if (!list->items || list->size <= 0 || list->size > 8192) return;
+    RawArray* arr = list->items;
+    uintptr_t maxLen = arr->max_length;
+    if (!maxLen || maxLen > 8192) return;
+    int n = list->size < static_cast<int32_t>(maxLen) ? list->size : static_cast<int32_t>(maxLen);
     for (int i = 0; i < n; ++i) {
-        void* p = arr->At(static_cast<unsigned int>(i));
-        if (!p || seen.count(reinterpret_cast<uintptr_t>(p))) continue;
-        if (klassAddr && !IsInstanceOf(p, klassAddr)) continue;
-        seen.insert(reinterpret_cast<uintptr_t>(p));
-        out.push_back(p);
+        void* p = arr->data[i];
+        if (p) out.push_back(p);
     }
+}
+
+void ReadStringField(void* obj, uintptr_t off, std::string& out) {
+    if (!obj || !off) return;
+    void* str = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(obj) + off);
+    if (!str) return;
+    int32_t len = *reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(str) + 0x10);
+    if (len <= 0 || len > 96) return;
+    auto* chars = reinterpret_cast<const uint16_t*>(reinterpret_cast<uintptr_t>(str) + 0x14);
+    out.clear();
+    out.reserve(static_cast<size_t>(len));
+    for (int32_t i = 0; i < len; ++i) {
+        uint16_t c = chars[i];
+        out.push_back((c >= 32 && c < 127) ? static_cast<char>(c) : '?');
+    }
+}
+
+UnityResolve::Class* CoreClass(const char* name) {
+    if (auto* core = UnityResolve::Get("UnityEngine.CoreModule.dll")) {
+        if (auto* c = core->Get(name)) return c;
+    }
+    return nullptr;
+}
+
+UnityResolve::Method* PickMethod(UnityResolve::Class* c, const char* name, size_t argc) {
+    if (!c) return nullptr;
+    for (auto* m : c->methods) {
+        if (m && m->name == name && m->args.size() == argc && m->function) return m;
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -130,130 +165,143 @@ UnityResolve::Method* MethodOf(const char* cls, const char* method) {
 
 UnityResolve::Method* MethodOf(const char* cls, const char* method, const std::vector<std::string>& args) {
     std::string key = std::string(cls) + "." + method + "/" + std::to_string(args.size());
-    auto it = g_methodCache.find(key);
-    if (it != g_methodCache.end()) return it->second;
+    auto it = g_fieldCache.find(key);
     UnityResolve::Method* m = nullptr;
     if (auto* c = ClassOf(cls)) m = c->Get<UnityResolve::Method>(method, args);
     if (!m) {
-        // Fallback: try UnityEngine.CoreModule.dll for classes not in Assembly-CSharp.dll
         if (auto* core = UnityResolve::Get("UnityEngine.CoreModule.dll")) {
             if (auto* c = core->Get(cls)) m = c->Get<UnityResolve::Method>(method, args);
         }
     }
-    g_methodCache[key] = m;
-    return m;
+    return m && m->function ? m : nullptr;
 }
 
 bool Ready() { return g_UnityReady.load(std::memory_order_acquire); }
 
 void InitResolve() {
     if (!Ready()) return;
-    static bool tried = false;
-    if (tried && g_getGameController && g_componentGetTransform) return;
-    tried = true;
+    if (g_resolved.load(std::memory_order_acquire)) return;
 
     int flags = 0;
-    UnityResolve::Assembly* asm_ = UnityResolve::Get("Assembly-CSharp.dll");
+    auto* asm_ = UnityResolve::Get("Assembly-CSharp.dll");
     if (asm_) flags |= 1;
-
-    UnityResolve::Class* gameBase = ClassOf("GameBase");
-    if (gameBase) {
+    auto* gb = ClassOf("GameBase");
+    if (gb) {
         flags |= 2;
-        g_getGameController = gameBase->Get<UnityResolve::Method>("get_GameController");
-        g_getPlayer = gameBase->Get<UnityResolve::Method>("get_M_Player");
+        g_staticPlayer = gb->Get<UnityResolve::Field>("m_Player");
+        g_staticController = gb->Get<UnityResolve::Field>("gameController");
     }
     if (ClassOf("Enemy")) flags |= 4;
     if (ClassOf("AI")) flags |= 8;
 
-    UnityResolve::Class* transformCls = nullptr;
-    if (auto* core = UnityResolve::Get("UnityEngine.CoreModule.dll")) {
-        transformCls = core->Get("Transform");
-        if (auto* comp = core->Get("Component")) {
-            g_componentGetTransform = comp->Get<UnityResolve::Method>("get_transform");
-        }
+    if (auto* tr = CoreClass("Transform")) {
+        g_getPosInjected = PickMethod(tr, "get_position_Injected", 1);
+        if (!g_getPosInjected) g_getPosPlain = PickMethod(tr, "get_position", 0);
     }
-    if (transformCls) {
-        g_getTransformPos = transformCls->Get<UnityResolve::Method>("get_position_Injected");
-        g_getTransformPosPlain = transformCls->Get<UnityResolve::Method>("get_position");
+    if (auto* comp = CoreClass("Component")) {
+        g_getTransform = PickMethod(comp, "get_transform", 0);
     }
     if (auto* enemy = ClassOf("Enemy")) {
-        g_enemyGetBone = enemy->Get<UnityResolve::Method>("GetBoneTransform", {"*"});
+        g_enemyBone = PickMethod(enemy, "GetBoneTransform", 1);
     }
-    if (auto* ht = UnityResolve::Get("mscorlib.dll")) {
-        if (auto* htc = ht->Get("Hashtable")) {
-            if (auto* f = htc->Get<UnityResolve::Field>("_buckets")) {
-                if (f->offset > 0) g_hashtableBucketsOff = static_cast<uintptr_t>(f->offset);
-            }
-        }
+    if (auto* cam = CoreClass("Camera")) {
+        // Prefer the 1-arg legacy overload (returns Vector3 directly).
+        g_w2s1 = PickMethod(cam, "WorldToScreenPoint", 1);
+        if (!g_w2s1) g_w2s2 = PickMethod(cam, "WorldToScreenPoint", 2);
     }
+    if (CoreClass("Camera")) flags |= 16;
+
     g_debugFlags = flags;
+    SPLOGI("[init] flags=0x%X playerField=%p ctrlField=%p getPos=%p getTr=%p bone=%p w2s1=%p w2s2=%p",
+           flags, (void*)g_staticPlayer, (void*)g_staticController,
+           (void*)g_getPosInjected, (void*)g_getTransform, (void*)g_enemyBone,
+           (void*)g_w2s1, (void*)g_w2s2);
+    // Mark resolved only if the essential pieces exist. If GameBase or
+    // Assembly-CSharp failed to resolve we keep Ready() false instead of
+    // crashing on null classes.
+    if (asm_ && gb) {
+        g_resolved.store(true, std::memory_order_release);
+    }
 }
 
 void* GameControllerObj() {
-    InitResolve();
-    if (g_getGameController) {
-        if (void* p = g_getGameController->Invoke<void*>()) return p;
+    if (!g_resolved.load(std::memory_order_acquire)) return nullptr;
+    if (g_staticController && g_staticController->static_field) {
+        void* out = nullptr;
+        UnityResolve::Invoke<void>("il2cpp_field_static_get_value", g_staticController->address, &out);
+        if (out) g_gameController = out;
     }
-    return nullptr;
+    return g_gameController;
 }
 
 void* Player() {
-    InitResolve();
-    if (g_getPlayer) {
-        if (void* p = g_getPlayer->Invoke<void*>()) { g_player = p; return p; }
+    if (!g_resolved.load(std::memory_order_acquire)) return nullptr;
+    if (g_staticPlayer && g_staticPlayer->static_field) {
+        void* out = nullptr;
+        UnityResolve::Invoke<void>("il2cpp_field_static_get_value", g_staticPlayer->address, &out);
+        if (out) g_player = out;
     }
     return g_player;
 }
 
-Unity::Camera* MainCamera() {
-    if (!Ready()) return nullptr;
-    return Unity::Camera::GetMain();
-}
-
-void* GetTransformOf(void* obj) {
-    if (!obj) return nullptr;
-    InitResolve();
-    if (g_componentGetTransform) return g_componentGetTransform->Invoke<void*>(obj);
-    return nullptr;
+void* MainCameraPtr() {
+    void* p = Player();
+    if (!p) return nullptr;
+    uintptr_t camCtrlOff = Off("FPSPlayer", "CameraControlComponent", 0x90);
+    void* ctrl = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(p) + camCtrlOff);
+    if (!ctrl) return nullptr;
+    uintptr_t camOff = Off("CameraControl", "mainCamera", 0x130);
+    return *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(ctrl) + camOff);
 }
 
 Unity::Vector3 TransformPos(void* tr) {
-    Unity::Vector3 out{};
-    if (!tr) return out;
-    InitResolve();
-    if (g_getTransformPos) {
-        g_getTransformPos->Invoke<void>(tr, &out);
-        return out;
+    Unity::Vector3 v{};
+    if (!tr) return v;
+    if (g_getPosInjected && g_getPosInjected->function) {
+        g_getPosInjected->Invoke<void>(tr, &v);
+        return v;
     }
-    if (g_getTransformPosPlain) {
-        return g_getTransformPosPlain->Invoke<Unity::Vector3>(tr);
+    if (g_getPosPlain && g_getPosPlain->function) {
+        return g_getPosPlain->Invoke<Unity::Vector3>(tr);
     }
-    return out;
+    return v;
+}
+
+void* GetTransformOf(void* obj) {
+    if (!obj || !g_getTransform || !g_getTransform->function) return nullptr;
+    return g_getTransform->Invoke<void*>(obj);
 }
 
 Unity::Vector3 CameraPos() {
-    Unity::Camera* cam = MainCamera();
-    if (!cam) return {};
-    void* tr = GetTransformOf(cam);
-    if (!tr) return {};
-    return TransformPos(tr);
+    return TransformPos(GetTransformOf(MainCameraPtr()));
+}
+
+bool ProjectRaw(void* cam, const Unity::Vector3& w, Unity::Vector3& sp) {
+    if (!cam) return false;
+    if (g_w2s1 && g_w2s1->function) {
+        sp = g_w2s1->Invoke<Unity::Vector3>(cam, w);
+    } else if (g_w2s2 && g_w2s2->function) {
+        sp = g_w2s2->Invoke<Unity::Vector3>(cam, w, 0);
+    } else {
+        return false;
+    }
+    return std::isfinite(sp.x) && std::isfinite(sp.y) && std::isfinite(sp.z);
 }
 
 bool WorldToScreen(const Unity::Vector3& w, int sw, int sh, Unity::Vector2& out) {
-    Unity::Camera* cam = MainCamera();
+    void* cam = MainCameraPtr();
     if (!cam || sw <= 0 || sh <= 0) return false;
-    Unity::Vector3 sp = cam->WorldToScreenPoint(w);
-    if (!std::isfinite(sp.x) || !std::isfinite(sp.y) || !std::isfinite(sp.z)) return false;
-    if (sp.z <= 1.0f) return false;
-    out = Unity::Vector2(sp.x, static_cast<float>(sh) - sp.y);
+    Unity::Vector3 sp{};
+    if (!ProjectRaw(cam, w, sp)) return false;
+    if (sp.z <= 0.05f) return false;
+    out.x = sp.x;
+    out.y = static_cast<float>(sh) - sp.y;
     return true;
 }
 
 void* EnemyBoneTransform(void* enemy, int bone) {
-    if (!enemy) return nullptr;
-    InitResolve();
-    if (!g_enemyGetBone) return nullptr;
-    return g_enemyGetBone->Invoke<void*>(enemy, bone);
+    if (!enemy || !g_enemyBone || !g_enemyBone->function) return nullptr;
+    return g_enemyBone->Invoke<void*>(enemy, bone);
 }
 
 std::string ClassNameOf(void* obj) {
@@ -265,138 +313,123 @@ std::string ClassNameOf(void* obj) {
 }
 
 std::string EnemyName(void* enemy) {
-    if (!enemy) return "";
-    uintptr_t off = Off("Enemy", "name", 0xB8);
-    void* str = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(enemy) + off);
-    if (!str) return "";
-    int32_t len = *reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(str) + 0x10);
-    if (len <= 0 || len > 64) return "";
-    auto* chars = reinterpret_cast<const uint16_t*>(reinterpret_cast<uintptr_t>(str) + 0x18);
     std::string out;
-    for (int32_t i = 0; i < len; ++i) {
-        uint16_t c = chars[i];
-        out.push_back(c < 128 ? static_cast<char>(c) : '?');
-    }
+    if (!enemy) return out;
+    ReadStringField(enemy, Off("Enemy", "name", 0xB8), out);
     return out;
 }
 
 void RefreshCache() {
     if (!Ready()) return;
     InitResolve();
-    auto now = std::chrono::steady_clock::now();
     static std::chrono::steady_clock::time_point last{};
-    if (now - last < std::chrono::milliseconds(400) && !g_enemies.empty()) return;
+    auto now = std::chrono::steady_clock::now();
+    if (last.time_since_epoch().count() && now - last < std::chrono::milliseconds(50)) return;
     last = now;
 
-    UnityResolve::Class* enemyCls = ClassOf("Enemy");
-    UnityResolve::Class* aiCls = ClassOf("AI");
-    void* enemyAddr = enemyCls ? enemyCls->address : nullptr;
-
-    std::unordered_set<uintptr_t> seen;
-    std::vector<void*> enemies;
+    g_enemies.clear();
+    g_ai.clear();
+    g_loot.clear();
 
     void* gb = GameControllerObj();
     if (gb) {
-        AddListItems(gb, Off("GameBase", "sceneSpawnedEnemy", 0xC0), enemyAddr, seen, enemies);
-
-        void* table = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(gb) +
-                        Off("GameBase", "enemyList", 0x88));
+        // Enemy list (List<Enemy>) at 0xC0
+        void* sceneList = *reinterpret_cast<void**>(
+                reinterpret_cast<uintptr_t>(gb) + Off("GameBase", "sceneSpawnedEnemy", 0xC0));
+        std::unordered_set<uintptr_t> seen;
+        if (sceneList) {
+            std::vector<void*> raw;
+            ReadListItems(sceneList, raw);
+            for (void* p : raw) {
+                if (!p || seen.count(reinterpret_cast<uintptr_t>(p))) continue;
+                seen.insert(reinterpret_cast<uintptr_t>(p));
+                g_enemies.push_back(p);
+            }
+        }
+        // Enemy hashtable at 0x88
+        void* table = *reinterpret_cast<void**>(
+                reinterpret_cast<uintptr_t>(gb) + Off("GameBase", "enemyList", 0x88));
         if (table) {
             void* bucketsPtr = *reinterpret_cast<void**>(
-                    reinterpret_cast<uintptr_t>(table) + g_hashtableBucketsOff);
+                    reinterpret_cast<uintptr_t>(table) + 0x10);
             if (bucketsPtr) {
-                auto* buckets = reinterpret_cast<Unity::Array<Bucket>*>(bucketsPtr);
-                if (buckets->max_length && buckets->max_length <= 4096) {
-                    for (uintptr_t i = 0; i < buckets->max_length; ++i) {
-                        Bucket& b = buckets->At(static_cast<unsigned int>(i));
-                        if (!b.key || !b.val) continue;
-                        if (seen.count(reinterpret_cast<uintptr_t>(b.val))) continue;
-                        if (enemyAddr && !IsInstanceOf(b.val, enemyAddr)) continue;
-                        seen.insert(reinterpret_cast<uintptr_t>(b.val));
-                        enemies.push_back(b.val);
+                auto* arr = reinterpret_cast<RawArray*>(bucketsPtr);
+                uintptr_t maxLen = arr->max_length;
+                if (maxLen && maxLen <= 4096) {
+                    auto* buckets = reinterpret_cast<Bucket*>(arr->data);
+                    for (uintptr_t i = 0; i < maxLen; ++i) {
+                        void* v = buckets[i].val;
+                        if (!v) continue;
+                        if (seen.count(reinterpret_cast<uintptr_t>(v))) continue;
+                        // Only accept values whose first word looks like a klass pointer.
+                        void* klass = *reinterpret_cast<void**>(v);
+                        if (!klass) continue;
+                        seen.insert(reinterpret_cast<uintptr_t>(v));
+                        g_enemies.push_back(v);
                     }
                 }
             }
         }
-    }
-    if (enemyCls) {
-        for (void* p : enemyCls->FindObjectsByType<void*>()) {
-            if (!p || seen.count(reinterpret_cast<uintptr_t>(p))) continue;
-            seen.insert(reinterpret_cast<uintptr_t>(p));
-            enemies.push_back(p);
+        // Boss oil drums (List<BossOilDrum>) at 0xC8
+        void* drums = *reinterpret_cast<void**>(
+                reinterpret_cast<uintptr_t>(gb) + Off("GameBase", "allBossOilDrums", 0xC8));
+        if (drums) {
+            std::vector<void*> raw;
+            ReadListItems(drums, raw);
+            std::unordered_set<uintptr_t> lseen;
+            for (void* p : raw) {
+                if (!p || lseen.count(reinterpret_cast<uintptr_t>(p))) continue;
+                lseen.insert(reinterpret_cast<uintptr_t>(p));
+                g_loot.emplace_back(p, "Barrel");
+            }
         }
     }
-    g_enemies = enemies;
 
-    std::vector<void*> aiList;
-    if (aiCls) {
-        uintptr_t factionOff = Off("AI", "factionNum", 0xEC);
-        std::unordered_set<uintptr_t> aiSeen;
-        for (void* p : aiCls->FindObjectsByType<void*>()) {
-            if (!p || aiSeen.count(reinterpret_cast<uintptr_t>(p))) continue;
-            int32_t faction = *reinterpret_cast<int32_t*>(
-                    reinterpret_cast<uintptr_t>(p) + factionOff);
-            if (faction == 1) continue; // faction 1 = friendly to player
-            aiSeen.insert(reinterpret_cast<uintptr_t>(p));
-            aiList.push_back(p);
+    void* player = Player();
+    if (player) {
+        uintptr_t regOff = Off("FPSPlayer", "NPCRegistryComponent", 0x98);
+        void* reg = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(player) + regOff);
+        if (reg) {
+            uintptr_t npcsOff = Off("NPCRegistry", "Npcs", 0x28);
+            void* npcs = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(reg) + npcsOff);
+            std::vector<void*> aiRaw;
+            ReadListItems(npcs, aiRaw);
+            uintptr_t factionOff = Off("AI", "factionNum", 0xEC);
+            std::unordered_set<uintptr_t> aiSeen;
+            for (void* p : aiRaw) {
+                if (!p || aiSeen.count(reinterpret_cast<uintptr_t>(p))) continue;
+                int32_t faction = *reinterpret_cast<int32_t*>(
+                        reinterpret_cast<uintptr_t>(p) + factionOff);
+                if (faction == 1) continue;
+                aiSeen.insert(reinterpret_cast<uintptr_t>(p));
+                g_ai.push_back(p);
+            }
         }
     }
-    g_ai = aiList;
-
-    std::vector<std::pair<void*, std::string>> loot;
-    std::unordered_set<uintptr_t> lootSeen;
-    for (auto& def : kLoot) {
-        UnityResolve::Class* lc = ClassOf(def.cls);
-        if (!lc) continue;
-        for (void* p : lc->FindObjectsByType<void*>()) {
-            if (!p || lootSeen.count(reinterpret_cast<uintptr_t>(p))) continue;
-            lootSeen.insert(reinterpret_cast<uintptr_t>(p));
-            loot.emplace_back(p, def.label);
-        }
-    }
-    if (gb) {
-        std::vector<void*> drums;
-        std::unordered_set<uintptr_t> drumSeen;
-        AddListItems(gb, Off("GameBase", "allBossOilDrums", 0xC8), nullptr, drumSeen, drums);
-        for (void* p : drums) {
-            if (!p || lootSeen.count(reinterpret_cast<uintptr_t>(p))) continue;
-            lootSeen.insert(reinterpret_cast<uintptr_t>(p));
-            loot.emplace_back(p, "Barrel");
-        }
-    }
-    g_loot = loot;
-
-    if (void* pl = Player()) g_player = pl;
-    if (!g_player) {
-        if (auto* pc = ClassOf("FPSPlayer")) {
-            auto v = pc->FindObjectsByType<void*>();
-            if (!v.empty()) g_player = v[0];
-        }
-    }
-    if (MainCamera()) g_debugFlags |= 16;
-    if (g_player) g_debugFlags |= 32;
+    if (MainCameraPtr()) g_debugFlags |= 16;
+    if (player) g_debugFlags |= 32;
 }
 
-void BuildSnapshot() {
+void BuildSnapshot(int sw, int sh) {
     g_snapshot.clear();
     if (!Ready()) return;
-    Unity::Vector3 camPos = CameraPos();
+    InitResolve();
+    if (!(g_debugFlags & 16)) g_debugFlags = (g_debugFlags & ~16);
+    if (MainCameraPtr()) g_debugFlags |= 16; else return;
+
+    void* camObj = MainCameraPtr();
+    Unity::Vector3 camPos = TransformPos(GetTransformOf(camObj));
 
     uintptr_t eTrOff = Off("Enemy", "enemyTransform", 0x30);
     uintptr_t eHpOff = Off("Enemy", "hp", 0xAC);
     uintptr_t eMaxOff = Off("Enemy", "MaxHp", 0x298);
-    uintptr_t eStateOff = Off("Enemy", "state", 0xC0);
+    uintptr_t eNameOff = Off("Enemy", "name", 0xB8);
 
     for (void* e : g_enemies) {
         if (!e) continue;
         uintptr_t addr = reinterpret_cast<uintptr_t>(e);
         float hp = *reinterpret_cast<float*>(addr + eHpOff);
         if (!std::isfinite(hp) || hp <= 0.01f) continue;
-        void* state = *reinterpret_cast<void**>(addr + eStateOff);
-        if (state) {
-            int32_t key = *reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(state) + 0x10);
-            if (key == 6) continue; // StateKey.DEAD_STATE
-        }
         void* tr = *reinterpret_cast<void**>(addr + eTrOff);
         if (!tr) tr = GetTransformOf(e);
         if (!tr) continue;
@@ -405,10 +438,39 @@ void BuildSnapshot() {
         float mx = *reinterpret_cast<float*>(addr + eMaxOff);
         s.maxHp = (std::isfinite(mx) && mx > 0.01f) ? mx : hp;
         s.feet = TransformPos(tr);
+        if (!std::isfinite(s.feet.x) || !std::isfinite(s.feet.y) || !std::isfinite(s.feet.z)) continue;
+        s.head = Unity::Vector3(s.feet.x, s.feet.y + 1.85f, s.feet.z);
+        s.hasHead = true;
         s.dist = Dist3(s.feet, camPos);
-        s.label = EnemyName(e);
-        s.clsName = ClassNameOf(e);
-        if (s.label.empty()) s.label = s.clsName;
+        ReadStringField(e, eNameOff, s.label);
+        s.clsName = "Enemy";
+        if (s.label.empty()) s.label = "Enemy";
+        // Screen projection
+        Unity::Vector2 sp{};
+        if (WorldToScreen(s.feet, sw, sh, sp)) { s.feetOn = true; s.feetX = sp.x; s.feetY = sp.y; }
+        if (WorldToScreen(s.head, sw, sh, sp)) { s.headOn = true; s.headX = sp.x; s.headY = sp.y; }
+        {
+            Unity::Vector3 raw{};
+            if (ProjectRaw(camObj, s.feet, raw)) {
+                s.rawOk = true; s.rawX = raw.x; s.rawY = raw.y; s.rawZ = raw.z;
+            }
+        }
+        if (Vars::PlayerData.espSkeleton) {
+            bool any = false;
+            for (int b = 0; b <= 10; ++b) {
+                void* bt = EnemyBoneTransform(e, b);
+                if (!bt) continue;
+                Unity::Vector3 bp = TransformPos(GetTransformOf(bt));
+                if (!std::isfinite(bp.x) || !std::isfinite(bp.y) || !std::isfinite(bp.z)) continue;
+                Unity::Vector2 bs{};
+                if (WorldToScreen(bp, sw, sh, bs)) {
+                    s.bones[b] = bp; s.boneOk[b] = true;
+                    s.boneX[b] = bs.x; s.boneY[b] = bs.y;
+                    s.hasBones = true; any = true;
+                }
+                (void)any;
+            }
+        }
         g_snapshot.push_back(std::move(s));
     }
 
@@ -434,12 +496,20 @@ void BuildSnapshot() {
             s.hp = 100.f; s.maxHp = 100.f;
         }
         s.feet = TransformPos(tr);
+        if (!std::isfinite(s.feet.x) || !std::isfinite(s.feet.y) || !std::isfinite(s.feet.z)) continue;
+        s.head = Unity::Vector3(s.feet.x, s.feet.y + 1.85f, s.feet.z);
+        s.hasHead = true;
         s.dist = Dist3(s.feet, camPos);
         s.label = "BOT";
         s.clsName = "AI";
+        Unity::Vector2 sp{};
+        if (WorldToScreen(s.feet, sw, sh, sp)) { s.feetOn = true; s.feetX = sp.x; s.feetY = sp.y; }
+        if (WorldToScreen(s.head, sw, sh, sp)) { s.headOn = true; s.headX = sp.x; s.headY = sp.y; }
         g_snapshot.push_back(std::move(s));
     }
 
+    uintptr_t trOff = Off("Transform", "m_LocalPosition", 0);
+    (void)trOff;
     for (auto& pr : g_loot) {
         void* o = pr.first;
         if (!o) continue;
@@ -448,9 +518,15 @@ void BuildSnapshot() {
         Snapshot s;
         s.obj = o; s.kind = 2;
         s.feet = TransformPos(tr);
+        if (!std::isfinite(s.feet.x) || !std::isfinite(s.feet.y) || !std::isfinite(s.feet.z)) continue;
+        s.head = Unity::Vector3(s.feet.x, s.feet.y + 0.7f, s.feet.z);
+        s.hasHead = true;
         s.dist = Dist3(s.feet, camPos);
         s.label = pr.second;
-        s.clsName = ClassNameOf(o);
+        s.clsName = "Loot";
+        Unity::Vector2 sp{};
+        if (WorldToScreen(s.feet, sw, sh, sp)) { s.feetOn = true; s.feetX = sp.x; s.feetY = sp.y; }
+        if (WorldToScreen(s.head, sw, sh, sp)) { s.headOn = true; s.headX = sp.x; s.headY = sp.y; }
         g_snapshot.push_back(std::move(s));
     }
 }

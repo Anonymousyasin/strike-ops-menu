@@ -7,7 +7,8 @@
 #include <jni.h>
 
 namespace ImGuiOverlay {
-    void Install();
+    bool Install();       // true once the eglSwapBuffers hook is in
+    bool IsInstalled();
     bool IsMenuOpen();
     void SetMenuOpen(bool open);
     void ToggleMenu();

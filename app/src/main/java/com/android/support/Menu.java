@@ -210,7 +210,13 @@ public class Menu extends BaseMenu {
 
         __scrollViewMenu.addView(__featureContainer);
 
-        Init(context, _titleText, _bottomText);
+        try {
+            Init(context, _titleText, _bottomText);
+        } catch (Throwable t) {
+            // Native Init (toast/title) must never kill Menu construction:
+            // the gear pill has to appear even if JNI registration failed.
+            ModLog.e("Menu native Init() unavailable (continuing)", t);
+        }
     }
 
     @Override

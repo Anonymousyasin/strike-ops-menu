@@ -59,13 +59,28 @@ public class Main {
                 ModLog.e("Main.Start() RequestOverlayPermissions threw", t);
             }
         }
+        // Primary path: attach the overlay directly via MenuHost on the
+        // main thread. When injected into a target app the target manifest
+        // does not declare our Launcher service, so startService() would
+        // silently go nowhere (that was the "log stops here" bug). The
+        // service is only a fallback for the standalone APK.
         try {
-            Intent intent = new Intent(context, Launcher.class);
-            intent.putExtra(OVERLAY_PERMISSION_KEY, overlayGranted);
-            context.startService(intent);
-            ModLog.i("Main.Start() Launcher service start requested, overlayExtra=" + overlayGranted);
+            MenuHost.start(context);
+            ModLog.i("Main.Start() MenuHost.start() requested, overlayExtra=" + overlayGranted);
         } catch (Throwable t) {
-            ModLog.e("Main.Start() startService(Launcher) FAILED", t);
+            ModLog.e("Main.Start() MenuHost.start() FAILED, trying Launcher service", t);
+        }
+
+        if (!overlayGranted) {
+            // MenuHost polls for the grant itself; also ask the user once.
+            try {
+                Intent intent = new Intent(context, Launcher.class);
+                intent.putExtra(OVERLAY_PERMISSION_KEY, overlayGranted);
+                context.startService(intent);
+                ModLog.i("Main.Start() fallback Launcher service start requested");
+            } catch (Throwable t2) {
+                ModLog.e("Main.Start() fallback startService(Launcher) FAILED (non-fatal)", t2);
+            }
         }
     }
 }

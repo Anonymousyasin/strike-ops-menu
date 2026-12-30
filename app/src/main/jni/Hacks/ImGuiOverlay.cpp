@@ -369,7 +369,7 @@ void DrawMenu(int fbW, int fbH) {
         ImGui::Text("Bots cached: %d", Ent::CountAI());
         ImGui::Text("Loot cached: %d", Ent::CountLoot());
         ImGui::Text("Resolve flags: 0x%X", Ent::DebugFlags());
-        ImGui::Text("Camera: %s", Ent::MainCamera() ? "OK" : "null");
+        ImGui::Text("Camera: %s", Ent::MainCameraPtr() ? "OK" : "null");
         ImGui::Text("Player: %s", Ent::Player() ? "OK" : "null");
         if (ImGui::Button("Reset All Features", ImVec2(-1.f, 0))) Vars::PlayerData.Reset();
         if (ImGui::Button("Close Menu (tap gear pill top-left)", ImVec2(-1.f, 0)))
@@ -417,8 +417,9 @@ void RenderFrame(int fbW, int fbH) {
     ImGui::NewFrame();
 
     if (g_UnityReady.load(std::memory_order_acquire)) {
+        Ent::InitResolve();
         Ent::RefreshCache();
-        Ent::BuildSnapshot();
+        Ent::BuildSnapshot(fbW, fbH);
         Features_Apply(fbW, fbH);
         Visuals::DrawEsp(ImGui::GetBackgroundDrawList(), fbW, fbH);
         if (Vars::PlayerData.debugInfo) {
@@ -427,7 +428,7 @@ void RenderFrame(int fbW, int fbH) {
             std::snprintf(buf, sizeof(buf),
                           "StrikeOps src=0x%X cam=%s player=%s enemies=%d bots=%d loot=%d drawn=%d",
                           Ent::DebugFlags(),
-                          Ent::MainCamera() ? "OK" : "null",
+                          Ent::MainCameraPtr() ? "OK" : "null",
                           Ent::Player() ? "OK" : "null",
                           Ent::CountEnemies(), Ent::CountAI(), Ent::CountLoot(),
                           static_cast<int>(Ent::List().size()));
@@ -445,6 +446,11 @@ using PFN_eglSwapBuffers = EGLBoolean (*)(EGLDisplay, EGLSurface);
 PFN_eglSwapBuffers g_origSwap = nullptr;
 
 EGLBoolean HookSwap(EGLDisplay dpy, EGLSurface surf) {
+    static std::atomic<int> s_swapCount{0};
+    int sc = s_swapCount.fetch_add(1, std::memory_order_relaxed);
+    if (sc < 3 || (sc % 600) == 0) {
+        SPLOGI("[swap] frame=%d dpy=%p surf=%p ready=%d", sc, (void*)dpy, (void*)surf, g_UnityReady.load() ? 1 : 0);
+    }
     EGLint w = 0, h = 0;
     if (dpy != EGL_NO_DISPLAY && surf != EGL_NO_SURFACE) {
         eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
@@ -460,23 +466,32 @@ EGLBoolean HookSwap(EGLDisplay dpy, EGLSurface surf) {
 
 namespace ImGuiOverlay {
 
-void Install() {
-    if (g_hookInstalled.exchange(true)) return;
-    void* sym = dlsym(RTLD_DEFAULT, "eglSwapBuffers");
+bool Install() {
+    if (g_hookInstalled.load(std::memory_order_acquire)) return true;
+    // Make sure libEGL is loaded, then resolve the symbol from it.
+    void* egl = dlopen("libEGL.so", RTLD_NOW);
+    void* sym = egl ? dlsym(egl, "eglSwapBuffers") : nullptr;
+    if (!sym) sym = dlsym(RTLD_DEFAULT, "eglSwapBuffers");
+    SPLOGI("[overlay] Install() eglSwapBuffers=%p", sym);
     if (!sym) {
         LOGE(OBFUSCATE("eglSwapBuffers not found"));
-        g_hookInstalled.store(false);
-        return;
+        return false;
     }
-    int rc = DobbyHook(sym, reinterpret_cast<void*>(HookSwap),
-                       reinterpret_cast<void**>(&g_origSwap));
-    if (rc != 0 || !g_origSwap) {
-        LOGE(OBFUSCATE("eglSwapBuffers hook failed rc=%d"), rc);
-        g_hookInstalled.store(false);
-        return;
+    if (!g_hookInstalled.exchange(true, std::memory_order_acq_rel)) {
+        int rc = DobbyHook(sym, reinterpret_cast<void*>(HookSwap),
+                           reinterpret_cast<void**>(&g_origSwap));
+        SPLOGI("[overlay] DobbyHook rc=%d orig=%p", rc, (void*)g_origSwap);
+        if (rc != 0 || !g_origSwap) {
+            LOGE(OBFUSCATE("eglSwapBuffers hook failed rc=%d"), rc);
+            g_hookInstalled.store(false, std::memory_order_release);
+            return false;
+        }
+        LOGI(OBFUSCATE("ImGui eglSwapBuffers hook installed"));
     }
-    LOGI(OBFUSCATE("ImGui eglSwapBuffers hook installed"));
+    return true;
 }
+
+bool IsInstalled() { return g_hookInstalled.load(std::memory_order_acquire); }
 
 bool IsMenuOpen() { return g_menuOpen.load(std::memory_order_acquire); }
 void SetMenuOpen(bool open) { g_menuOpen.store(open, std::memory_order_release); }

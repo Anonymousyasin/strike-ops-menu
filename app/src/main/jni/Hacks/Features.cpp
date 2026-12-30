@@ -106,7 +106,6 @@ void Features_Apply(int screenW, int screenH) {
     static std::unordered_set<uintptr_t> s_frozen;
     static std::unordered_set<uintptr_t> s_enemyDmgAddrs;
     static std::unordered_set<uintptr_t> s_enemySpeedAddrs;
-    static std::vector<void*> s_weaponObjs;
     static int s_frame = 0;
     ++s_frame;
 
@@ -262,23 +261,11 @@ void Features_Apply(int screenW, int screenH) {
             pNoReload = v.noReload;
         }
 
-        // Custom Weapon class damage (secondary weapon system)
-        if (v.dmgMulOn || pDmg) {
-            if ((s_frame % 240) == 0 || s_weaponObjs.empty()) {
-                if (auto* wc = Ent::ClassOf("Weapon")) s_weaponObjs = wc->FindObjectsByType<void*>();
-            }
-            uintptr_t oWDmg = Ent::Off("Weapon", "Damage", 0xD4);
-            for (void* w : s_weaponObjs) {
-                if (!w) continue;
-                if (v.dmgMulOn) ApplyMulF(AddrOf(w, oWDmg), v.dmgMul);
-                else RestoreF(AddrOf(w, oWDmg));
-            }
-        }
     }
 
     // ---------------- FOV ----------------
     {
-        Unity::Camera* cam = Ent::MainCamera();
+        void* cam = Ent::MainCameraPtr();
         if (cam && v.fovOn) {
             auto* setFov = Ent::MethodOf("Camera", "set_fieldOfView", {"*"});
             auto* getFov = Ent::MethodOf("Camera", "get_fieldOfView");
@@ -295,7 +282,7 @@ void Features_Apply(int screenW, int screenH) {
         } else if (g_origFov.captured) {
             auto* setFov = Ent::MethodOf("Camera", "set_fieldOfView", {"*"});
             auto* getFov = Ent::MethodOf("Camera", "get_fieldOfView");
-            if (cam && setFov && getFov) setFov->Invoke<void>(cam, getFov->Invoke<float>(cam));
+            if (cam && setFov && getFov) setFov->Invoke<void>(cam, g_origFov.value);
             g_origFov = {0.f, false};
             pFovApplied = -1.f;
         }
@@ -382,7 +369,7 @@ void Features_Apply(int screenW, int screenH) {
     // ---------------- Aimbot ----------------
     if (v.aimOn && player && screenW > 0 && screenH > 0) {
         void* mouse = Ptr(player, Ent::Off("FPSPlayer", "MouseLookComponent", 0x78));
-        Unity::Camera* cam = Ent::MainCamera();
+        void* cam = Ent::MainCameraPtr();
         if (mouse && cam) {
             Unity::Vector3 camPos = Ent::CameraPos();
             float cx = screenW * 0.5f, cy = screenH * 0.5f;

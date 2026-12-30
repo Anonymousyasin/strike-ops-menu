@@ -25,7 +25,13 @@ public abstract class BaseMenu {
     protected native String GetFeatureList();
     private void InitTypeFace(Context context){
         typeface = Typeface.DEFAULT; //Init to default, if errors occurs, prevent crashes
-        byte[] fontData = LoadFontData(context);
+        byte[] fontData = null;
+        try {
+            fontData = LoadFontData(context);
+        } catch (Throwable t) {
+            // UnsatisfiedLinkError if JNI registration failed: fallback font.
+            Log.e(TAG, "LoadFontData native unavailable, using default font", t);
+        }
         if (fontData != null) {
             File tempFontFile = null;
             try {

@@ -1,7 +1,7 @@
 //
 // Strike Ops Ultimate - ImGui ESP (box / line / skeleton / health / name / distance / arrows / loot)
-// Bone enum (dump.cs): Pelvis 0, LeftHips 1, LeftKnee 2, RightHips 3, RightKnee 4,
-// LeftArm 5, LeftElbow 6, RightArm 7, RightElbow 8, MiddleSpine 9, Head 10
+// Pure 2D drawing from the precomputed Snapshot: zero engine calls on the
+// render thread.
 //
 
 #include "Visuals.hpp"
@@ -21,9 +21,6 @@ using Unity = UnityResolve::UnityType;
 
 ImU32 EspColor() {
     auto& v = Vars::PlayerData;
-    if (v.espColor >= 1 && v.espColor <= 4 && !v.espRGB[0] && !v.espRGB[1] && !v.espRGB[2]) {
-        // legacy preset path kept for safety; RGB default wins normally
-    }
     const float* c = v.espRGB;
     return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], 1.0f));
 }
@@ -38,13 +35,6 @@ ImU32 LootColor(const std::string& label) {
     if (label == "Drink") return IM_COL32(90, 220, 255, 255);
     if (label == "Airdrop") return IM_COL32(255, 255, 90, 255);
     return IM_COL32(200, 200, 200, 255);
-}
-
-bool ToScreen(const Unity::Vector3& w, int sw, int sh, ImVec2& out) {
-    Unity::Vector2 s{};
-    if (!Ent::WorldToScreen(w, sw, sh, s)) return false;
-    out = ImVec2(s.x, s.y);
-    return true;
 }
 
 void DrawCornerBox(ImDrawList* dl, const ImRect& r, ImU32 col, float thick) {
@@ -120,15 +110,13 @@ void Visuals::DrawEsp(ImDrawList* dl, int screenW, int screenH) {
     if (v.lineFrom == 1) lineFrom = ImVec2(fw * 0.5f, 0.f);
     else if (v.lineFrom == 2) lineFrom = center;
 
-    for (const auto& e : Ent::List()) {
+    const auto& list = Ent::List();
+    for (const auto& e : list) {
         if (e.kind == 2) {
-            if (!v.lootEsp || e.dist > v.lootMaxDist) continue;
-            ImVec2 sp{};
-            if (!ToScreen(e.feet, screenW, screenH, sp)) continue;
-            Unity::Vector3 top3(e.feet.x, e.feet.y + 0.7f, e.feet.z);
-            ImVec2 tp{};
-            if (!ToScreen(top3, screenW, screenH, tp)) tp = sp;
+            if (!v.lootEsp || e.dist > v.lootMaxDist || !e.feetOn) continue;
             ImU32 lc = LootColor(e.label);
+            ImVec2 sp(e.feetX, e.feetY);
+            ImVec2 tp = e.headOn ? ImVec2(e.headX, e.headY) : ImVec2(sp.x, sp.y - 14.f);
             dl->AddCircleFilled(sp, 3.5f, lc);
             dl->AddLine(tp, sp, lc, 1.5f);
             char buf[96];
@@ -137,37 +125,18 @@ void Visuals::DrawEsp(ImDrawList* dl, int screenW, int screenH) {
             continue;
         }
 
-        if (e.dist > v.espMaxDist && v.espMaxDist > 0.f) {
-            if (v.espArrows) {
-                // still show arrow for far enemies inside world
-            } else {
-                continue;
-            }
-        }
-
-        Unity::Vector3 head3(e.feet.x, e.feet.y + 1.85f, e.feet.z);
-        ImVec2 feet{}, head{};
-        bool onScreen = ToScreen(e.feet, screenW, screenH, feet) && ToScreen(head3, screenW, screenH, head);
-
-        if (!onScreen) {
-            if (v.espArrows) {
-                ImVec2 dir(feet.x - center.x, feet.y - center.y);
-                Unity::Vector3 chest(e.feet.x, e.feet.y + 1.0f, e.feet.z);
-                float z = 0.f;
-                Unity::Camera* cam = Ent::MainCamera();
-                if (cam) {
-                    Unity::Vector3 sp = cam->WorldToScreenPoint(chest);
-                    z = sp.z;
-                    if (z <= 1.0f) {
-                        dir = ImVec2(center.x - sp.x, sp.y - center.y);
-                    }
-                }
+        if (!e.feetOn) {
+            if (v.espArrows && e.rawOk) {
+                ImVec2 dir(e.rawX - center.x, e.rawY - center.y);
+                if (e.rawZ <= 0.05f) dir = ImVec2(center.x - e.rawX, e.rawY - center.y);
                 DrawArrow(dl, center, dir, fw, fh, col);
             }
             continue;
         }
         if (e.dist > v.espMaxDist && v.espMaxDist > 0.f) continue;
 
+        ImVec2 feet(e.feetX, e.feetY);
+        ImVec2 head = e.headOn ? ImVec2(e.headX, e.headY) : ImVec2(feet.x, feet.y - 40.f);
         float top = std::min(head.y, feet.y);
         float bottom = std::max(head.y, feet.y);
         float boxH = bottom - top;
@@ -179,7 +148,7 @@ void Visuals::DrawEsp(ImDrawList* dl, int screenW, int screenH) {
         bool visible = !(box.Max.x < 0.f || box.Min.x > fw || box.Max.y < 0.f || box.Min.y > fh);
 
         if (v.espLine) {
-            dl->AddLine(lineFrom, ImVec2(feet.x, feet.y), col, v.lineThick);
+            dl->AddLine(lineFrom, feet, col, v.lineThick);
         }
         if (!visible) continue;
 
@@ -188,15 +157,11 @@ void Visuals::DrawEsp(ImDrawList* dl, int screenW, int screenH) {
             else dl->AddRect(box.Min, box.Max, col, 0.f, 0, v.boxThick);
         }
         if (v.espHealth) DrawHealthBar(dl, box, e.hp, e.maxHp);
-        if (v.espSkeleton && e.kind == 0) {
+        if (v.espSkeleton && e.kind == 0 && e.hasBones) {
             ImVec2 pts[11];
             bool ok[11] = {};
             for (int b = 0; b <= 10; ++b) {
-                void* bt = Ent::EnemyBoneTransform(e.obj, b);
-                if (!bt) continue;
-                Unity::Vector3 bp = Ent::TransformPos(bt);
-                ImVec2 s{};
-                if (ToScreen(bp, screenW, screenH, s)) { pts[b] = s; ok[b] = true; }
+                if (e.boneOk[b]) { pts[b] = ImVec2(e.boneX[b], e.boneY[b]); ok[b] = true; }
             }
             for (auto& pair : kSkeleton) {
                 if (ok[pair[0]] && ok[pair[1]])

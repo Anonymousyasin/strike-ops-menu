@@ -16,6 +16,22 @@ import android.util.Log;
 public class MainActivity extends Activity {
     private static final String TAG = "SpartaMenu";
 
+    /**
+     * Static entry used by injectors/templates that call
+     * MainActivity.Start(Context) inside the target app.
+     */
+    public static void Start(android.content.Context context) {
+        ModLog.init(context);
+        ModLog.i("MainActivity.Start(Context) entered pkg="
+                + (context != null ? context.getPackageName() : "null"));
+        try {
+            Loader.Start(context);
+            ModLog.i("MainActivity.Start(Context) Loader.Start() returned");
+        } catch (Throwable t) {
+            ModLog.e("MainActivity.Start(Context) Loader.Start() FAILED", t);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -33,31 +49,25 @@ public class MainActivity extends Activity {
         root.addView(tv);
         setContentView(root);
 
-        // start overlay via Loader/Main; catch anything and report on screen
-        new Thread(() -> {
-            String error = null;
-            try {
-                Loader.Start(this);
-            } catch (Throwable t) {
-                Log.e(TAG, "Loader.Start failed", t);
-                error = t.getClass().getSimpleName() + ": " + t.getMessage();
-            }
-            final String err = error;
-            runOnUiThread(() -> {
-                if (err != null) {
-                    TextView etv = new TextView(this);
-                    etv.setText("Overlay failed to start:\n" + err +
-                            "\n\n(This template expects to be injected into a target "
-                            + "app. Standalone mode only shows this test screen.)");
-                    etv.setTextColor(Color.parseColor("#ff5c7a"));
-                    etv.setTextSize(13);
-                    etv.setPadding(40, 20, 40, 0);
-                    ((android.view.ViewGroup) root).addView(etv);
-                } else {
-                    ((TextView) root.getChildAt(0)).append(
-                            "\n\n✓ Overlay started.\nOpen a target app to see the menu.");
-                }
-            });
-        }).start();
+        // Start overlay on the UI thread (MenuHost posts to main anyway);
+        // catch anything and report on screen.
+        String error = null;
+        try {
+            Start(this);
+        } catch (Throwable t) {
+            Log.e(TAG, "Loader.Start failed", t);
+            error = t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+        if (error != null) {
+            TextView etv = new TextView(this);
+            etv.setText("Overlay failed to start:\n" + error);
+            etv.setTextColor(Color.parseColor("#ff5c7a"));
+            etv.setTextSize(13);
+            etv.setPadding(40, 20, 40, 0);
+            root.addView(etv);
+        } else {
+            ((TextView) root.getChildAt(0)).append(
+                    "\n\n✓ Overlay started.\nTap the floating gear pill at the top-left.");
+        }
     }
 }
