@@ -1,14 +1,87 @@
 //
-// Strike Ops ESP - feature registration
+// Strike Ops ESP - simple template path: Java Canvas ESP (line + box only)
+// Renders from DrawView.onDraw (game UI thread) via the template Draw helper.
+// No EGL/ImGui hook, no fullscreen touch window.
 //
 
 #include "FeatureModule.hpp"
+#include "Hacks/Entities.hpp"
 
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+using Unity = UnityResolve::UnityType;
+
+Unity::Color EspColor() {
+    static const float kPresets[5][3] = {
+        {255.f, 30.f, 30.f},   // Red
+        {30.f, 255.f, 80.f},   // Green
+        {80.f, 220.f, 255.f},  // Cyan
+        {255.f, 220.f, 40.f},  // Yellow
+        {240.f, 240.f, 240.f}, // White
+    };
+    int idx = Vars::PlayerData.espColor;
+    if (idx < 0 || idx > 4) idx = 0;
+    return Unity::Color(kPresets[idx][0], kPresets[idx][1], kPresets[idx][2], 255.f);
+}
+
+} // namespace
 
 void FeatureModule::OnDraw(JNIEnv *env, jclass clazz, jobject draw_view, jobject canvas) {
-    // ESP now renders through the ImGui overlay (eglSwapBuffers).
-    // The Java canvas view is kept only as a transparent shell.
-    (void)env; (void)clazz; (void)draw_view; (void)canvas;
+    (void)clazz;
+    if (!env || !draw_view || !canvas) return;
+    auto& v = Vars::PlayerData;
+    if (!v.espBox && !v.espLine) return;
+    if (!Ent::Ready()) return;
+
+    Draw draw(env, draw_view, canvas);
+    if (!draw.isValid()) return;
+    const int w = draw.getWidth();
+    const int h = draw.getHeight();
+    if (w <= 0 || h <= 0) return;
+
+    Ent::InitResolve();
+    Ent::RefreshCache();
+    Ent::BuildSnapshot(w, h);
+
+    const Unity::Color col = EspColor();
+    const float cx = w * 0.5f;
+    int drawn = 0;
+
+    for (const auto& e : Ent::List()) {
+        if (e.kind == 2) continue;              // simple ESP: enemies + bots only
+        if (!e.feetOn && !e.headOn) continue;   // off-screen: skip (keeps it simple)
+        if (e.dist > v.espMaxDist && v.espMaxDist > 0.f) continue;
+
+        const float feetX = e.feetX, feetY = e.feetY;
+        const float headX = e.headOn ? e.headX : feetX;
+        const float headY = e.headOn ? e.headY : feetY - 40.f;
+
+        const float top = std::min(headY, feetY);
+        const float bottom = std::max(headY, feetY);
+        const float boxH = bottom - top;
+        if (boxH < 4.f) continue;
+        const float boxW = boxH * 0.45f;
+        const float boxX = headX - boxW * 0.5f;
+
+        if (v.espLine) {
+            draw.DrawLine(col, 2.0f, Unity::Vector2(cx, static_cast<float>(h)),
+                          Unity::Vector2(feetX, feetY));
+        }
+        if (v.espBox) {
+            draw.DrawBox(col, 2.0f, Unity::Rect(boxX, top, boxW, boxH));
+        }
+        ++drawn;
+    }
+
+    static int s_frames = 0;
+    if ((++s_frames % 300) == 0) {
+        SPLOGI("[esp] frame=%d enemies=%d ai=%d drawn=%d flags=0x%X",
+               s_frames, Ent::CountEnemies(), Ent::CountAI(), drawn, Ent::DebugFlags());
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
 jstring FeatureModule::GetFeatureList(JNIEnv *env, jobject context) {

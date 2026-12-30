@@ -7,7 +7,7 @@ namespace Vars {
     struct PlayerData_t {
         // ESP
         bool  espBox      = true;
-        bool  espLine     = false;
+        bool  espLine     = true;
         bool  espSkeleton = false;
         bool  espHealth   = true;
         bool  espName     = true;

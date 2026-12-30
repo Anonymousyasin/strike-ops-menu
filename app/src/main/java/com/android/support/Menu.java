@@ -92,7 +92,9 @@ public class Menu extends BaseMenu {
         super(context);
         com.android.support.components.Colors.refresh(); // apply accent preset
         drawView    = new DrawView(getContext);
-        touchBridge = new TouchBridge(getContext);
+        // Simple build: no fullscreen TouchBridge window (it ate all game
+        // touches). touchBridge stays null; syncTouchBridge()/KillMenu()
+        // already guard on null.
         InitComponent(context);
     }
 
@@ -114,7 +116,7 @@ public class Menu extends BaseMenu {
 
         __frameLayout = new FrameLayout(context); // Global markup
         __frameLayout.setOnTouchListener(onTouchListener());
-        __frameLayout.setAlpha(0.4f);
+        __frameLayout.setAlpha(1.0f);
 
         __mRootContainer = new RelativeLayout(context); // Markup on which two markups of the icon and the menu itself will be placed
         __mRootContainer.setLayoutParams(new RelativeLayout.LayoutParams(dp(context, MENU_WIDTH), WRAP_CONTENT));
@@ -176,12 +178,12 @@ public class Menu extends BaseMenu {
         _minimize.setPadding(10, 0, 0, 0);
         _minimize.setGravity(Gravity.CENTER_VERTICAL);
         _minimize.setOnClickListener(v -> {
-            // Gear pill toggles the ImGui menu (ESP draws through ImGui now).
-            try {
-                TouchBridge.toggleMenu();
-                syncTouchBridge();
-            } catch (Throwable ignored) {
+            // Gear toggles the Java feature panel (ESP Box/Line checkboxes).
+            isExpanded = !isExpanded;
+            if (__scrollViewMenu != null) {
+                __scrollViewMenu.setVisibility(isExpanded ? View.VISIBLE : View.GONE);
             }
+            ModLog.i("Menu gear tapped, expanded=" + isExpanded);
         });
 
         //********** Mod menu feature list **********
@@ -192,7 +194,8 @@ public class Menu extends BaseMenu {
         __scrollViewMenu.setPadding(10, 10, 10, 10);
         __scrollViewMenu.setBackgroundColor(Colors.MENU_FEATURE_BG_COLOR);
         __scrollViewMenu.setLayoutParams(__menuExpanded);
-        __scrollViewMenu.setVisibility(View.GONE);
+        __scrollViewMenu.setVisibility(View.VISIBLE); // simple build: feature panel shown, gear collapses it
+        isExpanded = true;
 
 
         __featureContainer = new LinearLayout(context);
@@ -240,7 +243,7 @@ public class Menu extends BaseMenu {
                 __frameLayout.addView(__mRootContainer);
             }
         }
-        if (__scrollViewMenu != null) __scrollViewMenu.setVisibility(View.GONE);
+        if (__scrollViewMenu != null) __scrollViewMenu.setVisibility(isExpanded ? View.VISIBLE : View.GONE);
         if (_bottomText_ref != null) _bottomText_ref.setVisibility(View.GONE);
         com.android.support.components.SpartanAnim.popIn(__mRootContainer);
     }
@@ -277,24 +280,9 @@ public class Menu extends BaseMenu {
         canvasParams.x = 0;
         canvasParams.y = 0;
         if (drawView.getParent() == null) mWindowManager.addView(drawView, canvasParams);
-        // Full-screen ImGui touch bridge (touchable only while menu open).
-        bridgeParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                mType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL |
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE |
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-        );
-        bridgeParams.gravity = Gravity.TOP | Gravity.START;
-        bridgeParams.x = 0;
-        bridgeParams.y = 0;
-        if (touchBridge != null && touchBridge.getParent() == null) {
-            mWindowManager.addView(touchBridge, bridgeParams);
-        }
+        // Simple build: NO fullscreen touch bridge window. The DrawView is
+        // FLAG_NOT_TOUCHABLE (touches pass through to the game) and the
+        // gear panel is a small WRAP_CONTENT window above everything.
         if (__frameLayout.getParent() == null) mWindowManager.addView(__frameLayout, vmParams);
         overlayRequired = true;
     }
@@ -330,6 +318,7 @@ public class Menu extends BaseMenu {
             final View expandedView = __mExpanded;
             private float initialTouchX, initialTouchY;
             private int initialX, initialY;
+            private boolean moved;
 
             public boolean onTouch(View view, MotionEvent motionEvent) {
                 switch (motionEvent.getAction()) {
@@ -338,11 +327,20 @@ public class Menu extends BaseMenu {
                         initialY = vmParams.y;
                         initialTouchX = motionEvent.getRawX();
                         initialTouchY = motionEvent.getRawY();
-                        return true;
+                        moved = false;
+                        // false: let the gear's OnClickListener fire on tap.
+                        // (Returning true here suppresses clicks - the old
+                        // "gear can't be opened" bug.)
+                        return false;
                     case MotionEvent.ACTION_UP:
                         __mExpanded.setAlpha(1f);
-                        return true;
+                        return moved;
                     case MotionEvent.ACTION_MOVE:
+                        if (!moved && Math.abs(motionEvent.getRawX() - initialTouchX) < 12
+                                && Math.abs(motionEvent.getRawY() - initialTouchY) < 12) {
+                            return false;
+                        }
+                        moved = true;
                         __mExpanded.setAlpha(0.3f);
                         //Calculate the X and Y coordinates of the view.
                         vmParams.x = initialX + ((int) (motionEvent.getRawX() - initialTouchX));

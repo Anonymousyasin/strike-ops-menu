@@ -1,12 +1,12 @@
 //
-// Strike Ops Ultimate - installs the ImGui eglSwapBuffers overlay hook.
-// ESP/features read live state by name; no game-method hooks required.
+// Strike Ops ESP (simple template build) - no EGL hook, no method hooks.
+// ESP renders on the Java Canvas (DrawView) on the game UI thread.
 //
 
 #include "Hooks.hpp"
-#include "ImGuiOverlay.hpp"
+#include "Includes/Logger.h"
 
 
 void Hooks::InitHooks() {
-    ImGuiOverlay::Install();
+    SPLOGI("[hooks] InitHooks: no-op (Canvas ESP path)");
 }

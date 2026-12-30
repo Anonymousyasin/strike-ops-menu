@@ -37,17 +37,8 @@ void *hack_thread(void *) {
 
     espManager = new ESPManager();
 
-    // Install the ImGui eglSwapBuffers hook FIRST, before waiting for
-    // IL2CPP. The menu must be visible even while Unity is still loading
-    // (RenderFrame gates ESP/features on g_UnityReady, not the menu).
-    // Previously the hook only installed after Unity became ready, so if
-    // IL2CPP never finished resolving the menu never appeared at all.
-    for (int i = 0; i < 120 && !ImGuiOverlay::Install(); ++i) {
-        if (i == 0 || (i % 10) == 0) SPLOGI("[overlay] waiting for eglSwapBuffers (%ds)", i);
-        sleep(1);
-    }
-    SPLOGI("[overlay] hook installed=%d", ImGuiOverlay::IsInstalled() ? 1 : 0);
-
+    // Simple template build: NO eglSwapBuffers/ImGui hook (it blacked out
+    // the game). ESP draws on the Java Canvas via DrawView instead.
     // Check if target lib is loaded
     int waited = 0;
     while (!KittyMemory::getLibraryMap(IL2CPP_MODULE).isValid()) {
@@ -89,8 +80,9 @@ void *hack_thread(void *) {
         }
     }
     SPLOGI("[hack] il2cpp domain ready after %ds; waiting for runtime init", domainWait);
-    sleep(3);
+    sleep(5);
 
+    SPLOGI("[hack] calling UnityResolve::Init ...");
     UnityResolve::Init(p_handler);
     SPLOGI("[hack] UnityResolve::Init done assemblies=%zu cs=%d", UnityResolve::assembly.size(),
            UnityResolve::Get("Assembly-CSharp.dll") ? 1 : 0);
