@@ -34,13 +34,20 @@ void FeatureModule::OnDraw(JNIEnv *env, jclass clazz, jobject draw_view, jobject
     if (!env || !draw_view || !canvas) return;
     auto& v = Vars::PlayerData;
     if (!v.espBox && !v.espLine) return;
-    if (!Ent::Ready()) return;
 
     Draw draw(env, draw_view, canvas);
     if (!draw.isValid()) return;
     const int w = draw.getWidth();
     const int h = draw.getHeight();
     if (w <= 0 || h <= 0) return;
+
+    if (!Ent::Ready()) {
+        // On-screen proof the Canvas path is alive while native resolves.
+        draw.DrawText(Unity::Color(255.f, 255.f, 255.f, 255.f), "ESP loading...",
+                      Unity::Vector2(w * 0.5f, 90.f), 14.f);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
 
     Ent::InitResolve();
     Ent::RefreshCache();
@@ -74,6 +81,16 @@ void FeatureModule::OnDraw(JNIEnv *env, jclass clazz, jobject draw_view, jobject
             draw.DrawBox(col, 2.0f, Unity::Rect(boxX, top, boxW, boxH));
         }
         ++drawn;
+    }
+
+    if (drawn == 0) {
+        // Visible diagnostic: tells the user (and us) the pipeline state
+        // without needing log files. Disappears once ESP actually draws.
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "ESP enemies=%d ai=%d drawn=0 flags=0x%X",
+                      Ent::CountEnemies(), Ent::CountAI(), Ent::DebugFlags());
+        draw.DrawText(Unity::Color(255.f, 255.f, 0.f, 255.f), buf,
+                      Unity::Vector2(w * 0.5f, 90.f), 13.f);
     }
 
     static int s_frames = 0;

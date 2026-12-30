@@ -193,7 +193,11 @@ public class Menu extends BaseMenu {
         __scrollViewMenu = new ScrollView(context);
         __scrollViewMenu.setPadding(10, 10, 10, 10);
         __scrollViewMenu.setBackgroundColor(Colors.MENU_FEATURE_BG_COLOR);
-        __scrollViewMenu.setLayoutParams(__menuExpanded);
+        // Explicit height: a weight-based height inside a WRAP_CONTENT
+        // parent measures to ~0, which made the panel collapse to just
+        // the title bar ("menu won't fully open").
+        __scrollViewMenu.setLayoutParams(new LinearLayout.LayoutParams(
+                MATCH_PARENT, dp(context, 300)));
         __scrollViewMenu.setVisibility(View.VISIBLE); // simple build: feature panel shown, gear collapses it
         isExpanded = true;
 

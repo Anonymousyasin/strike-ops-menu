@@ -80,7 +80,10 @@ void *hack_thread(void *) {
         }
     }
     SPLOGI("[hack] il2cpp domain ready after %ds; waiting for runtime init", domainWait);
-    sleep(5);
+    // Give Unity time to finish loading assemblies/classes before the
+    // big UnityResolve enumeration; enumerating a still-loading runtime
+    // stalled the splash screen (black screen) and could crash.
+    sleep(10);
 
     SPLOGI("[hack] calling UnityResolve::Init ...");
     UnityResolve::Init(p_handler);

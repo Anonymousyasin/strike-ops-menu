@@ -322,6 +322,14 @@ private:
             assembly->file = Invoke<const char*>("il2cpp_image_get_filename", image);
             assembly->name = Invoke<const char*>("il2cpp_image_get_name", image);
             UnityResolve::assembly.push_back(assembly);
+            // Strike Ops ESP only needs game classes + UnityEngine core.
+            // Enumerating every assembly (mscorlib, System, ...) during
+            // runtime startup stalled the game splash (black screen) and
+            // could crash on half-initialized classes. Skip the rest.
+            if (assembly->name != "Assembly-CSharp.dll"
+                && assembly->name != "UnityEngine.CoreModule.dll") {
+                continue;
+            }
             ForeachClass(assembly, image);
         }
 	}
