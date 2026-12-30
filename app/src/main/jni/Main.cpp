@@ -83,7 +83,7 @@ void *hack_thread(void *) {
     // Give Unity time to finish loading assemblies/classes before the
     // big UnityResolve enumeration; enumerating a still-loading runtime
     // stalled the splash screen (black screen) and could crash.
-    sleep(10);
+    sleep(6);
 
     SPLOGI("[hack] calling UnityResolve::Init ...");
     UnityResolve::Init(p_handler);

@@ -20,6 +20,7 @@ namespace Vars {
         float lineThick   = 2.0f;
         float boxThick    = 2.0f;
         float espMaxDist  = 500.0f;
+        bool  teammates   = false; // also draw teammates (default: enemies only)
         bool  lootEsp     = true;
         float lootMaxDist = 120.0f;
         bool  debugInfo   = false;

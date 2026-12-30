@@ -64,6 +64,8 @@ std::vector<void*> g_ai;
 std::vector<void*> g_players; // PlayerData (PvP remote players)
 std::unordered_set<uintptr_t> g_teamGood; // GameObject addrs
 std::unordered_set<uintptr_t> g_teamBad;
+std::unordered_set<uintptr_t> g_team1Data; // PlayerData addrs (team1Info)
+std::unordered_set<uintptr_t> g_team2Data; // PlayerData addrs (team2Info)
 std::vector<std::pair<void*, std::string>> g_loot;
 std::vector<Snapshot> g_snapshot;
 
@@ -348,6 +350,8 @@ void RefreshCache() {
     g_players.clear();
     g_teamGood.clear();
     g_teamBad.clear();
+    g_team1Data.clear();
+    g_team2Data.clear();
     g_loot.clear();
 
     void* gb = GameControllerObj();
@@ -405,6 +409,16 @@ void RefreshCache() {
             std::vector<void*> badRaw;
             ReadListItems(bad, badRaw);
             for (void* p : badRaw) if (p) g_teamBad.insert(reinterpret_cast<uintptr_t>(p));
+            void* t1 = *reinterpret_cast<void**>(
+                    reinterpret_cast<uintptr_t>(gb) + Off("GameController", "team1Info", 0x198));
+            std::vector<void*> t1Raw;
+            ReadListItems(t1, t1Raw);
+            for (void* p : t1Raw) if (p) g_team1Data.insert(reinterpret_cast<uintptr_t>(p));
+            void* t2 = *reinterpret_cast<void**>(
+                    reinterpret_cast<uintptr_t>(gb) + Off("GameController", "team2Info", 0x1A0));
+            std::vector<void*> t2Raw;
+            ReadListItems(t2, t2Raw);
+            for (void* p : t2Raw) if (p) g_team2Data.insert(reinterpret_cast<uintptr_t>(p));
         }
         // Boss oil drums (List<BossOilDrum>) at 0xC8
         void* drums = *reinterpret_cast<void**>(
@@ -549,25 +563,32 @@ void BuildSnapshot(int sw, int sh) {
         uintptr_t pdGoOff = Off("PlayerData", "characterObj", 0x30);
         uintptr_t pdNameOff = Off("PlayerData", "name", 0x18);
         void* localTr = GetTransformOf(Player());
-        int selfTeam = 0; // 1 = good, 2 = bad
+        int selfTeam = 0; // 1 = team1/good, 2 = team2/bad
         if (localTr) {
             for (void* pd : g_players) {
                 if (!pd) continue;
                 void* go = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(pd) + pdGoOff);
                 if (!go || GoTransformOf(go) != localTr) continue;
                 uintptr_t goAddr = reinterpret_cast<uintptr_t>(go);
-                if (g_teamGood.count(goAddr)) selfTeam = 1;
-                else if (g_teamBad.count(goAddr)) selfTeam = 2;
+                uintptr_t pdAddr = reinterpret_cast<uintptr_t>(pd);
+                if (g_teamGood.count(goAddr) || g_team1Data.count(pdAddr)) selfTeam = 1;
+                else if (g_teamBad.count(goAddr) || g_team2Data.count(pdAddr)) selfTeam = 2;
                 break;
             }
         }
+        const bool showTeammates = Vars::PlayerData.teammates;
         for (void* pd : g_players) {
             if (!pd) continue;
             void* go = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(pd) + pdGoOff);
             if (!go) continue;
             uintptr_t goAddr = reinterpret_cast<uintptr_t>(go);
-            if (selfTeam == 1 && g_teamGood.count(goAddr)) continue;
-            if (selfTeam == 2 && g_teamBad.count(goAddr)) continue;
+            uintptr_t pdAddr = reinterpret_cast<uintptr_t>(pd);
+            if (!showTeammates && selfTeam != 0) {
+                const bool sameTeam =
+                        (selfTeam == 1 && (g_teamGood.count(goAddr) || g_team1Data.count(pdAddr))) ||
+                        (selfTeam == 2 && (g_teamBad.count(goAddr) || g_team2Data.count(pdAddr)));
+                if (sameTeam) continue;
+            }
             void* tr = GoTransformOf(go);
             if (!tr) continue;
             if (localTr && tr == localTr) continue; // self
