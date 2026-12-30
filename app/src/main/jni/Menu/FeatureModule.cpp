@@ -75,7 +75,22 @@ void FeatureModule::OnDraw(JNIEnv *env, jclass clazz, jobject draw_view, jobject
         Ent::InitResolve();
         Ent::RefreshCache();
         Ent::BuildSnapshot(w, h);
-        Features_Apply(w, h);
+        // Features_Apply does ~100 field lookups + writes; running it at
+        // 30Hz with everything off still cost frame time and touched
+        // fields while Unity was loading (crash source). Run it only
+        // while a cheat is on, plus one extra pass after the last one
+        // turns off so restore-branches execute.
+        const bool anyOn = v.godMode || v.healLock || v.maxHealth > 0 || v.regenBoost ||
+            v.noHunger || v.bulletTimeOn || v.speedOn || v.jumpOn || v.infStamina ||
+            v.fovOn || v.thirdPerson || v.dmgMulOn || v.rapidFireOn || v.noRecoil ||
+            v.unlimAmmo || v.noReload || v.timeScaleOn || v.enemyDmgOn ||
+            v.enemySpeedOn || v.freezeEnemies || v.oneHit || v.killAllPulse ||
+            v.healPulse || v.aimOn;
+        static bool s_featuresActive = false;
+        if (anyOn || s_featuresActive) {
+            Features_Apply(w, h);
+            s_featuresActive = anyOn;
+        }
     }
 
     const Unity::Color col = EspColor();

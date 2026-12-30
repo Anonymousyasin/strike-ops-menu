@@ -80,25 +80,16 @@ void *hack_thread(void *) {
         }
     }
     SPLOGI("[hack] il2cpp domain ready after %ds; waiting for runtime init", domainWait);
-    // Give Unity time to finish loading assemblies/classes before the
-    // big UnityResolve enumeration; enumerating a still-loading runtime
-    // stalled the splash screen (black screen) and could crash.
-    sleep(6);
+    sleep(2);
 
-    SPLOGI("[hack] calling UnityResolve::Init ...");
-    UnityResolve::Init(p_handler);
-    SPLOGI("[hack] UnityResolve::Init done assemblies=%zu cs=%d", UnityResolve::assembly.size(),
+    // Lazy init: register assembly names/images only. Classes are
+    // populated on demand (one at a time) by Entities via FindClass.
+    // Full UnityResolve::Init enumeration stalled startup (black
+    // splash), raced class loading, and crashed the game seconds in.
+    SPLOGI("[hack] calling UnityResolve::InitBasic (lazy) ...");
+    UnityResolve::InitBasic(p_handler);
+    SPLOGI("[hack] InitBasic done assemblies=%zu cs=%d", UnityResolve::assembly.size(),
            UnityResolve::Get("Assembly-CSharp.dll") ? 1 : 0);
-
-    if (!UnityResolve::Get("Assembly-CSharp.dll")) {
-        // Give IL2CPP metadata a bit more time and re-init once if needed.
-        for (int i = 0; i < 10 && !UnityResolve::Get("Assembly-CSharp.dll"); ++i) {
-            sleep(1);
-        }
-    }
-    if (!UnityResolve::Get("Assembly-CSharp.dll")) {
-        SPLOGE("[hack] Assembly-CSharp.dll not found after wait; ESP disabled");
-    }
 
     g_UnityReady.store(true, std::memory_order_release);
     SPLOGI("[hack] g_UnityReady=1");

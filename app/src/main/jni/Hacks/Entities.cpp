@@ -84,6 +84,12 @@ UnityResolve::Method* g_w2s2 = nullptr;
 UnityResolve::Field* g_staticPlayer = nullptr;
 UnityResolve::Field* g_staticController = nullptr;
 
+bool ObjectAlive(void* o) {
+    if (!o) return false;
+    void* k = UnityResolve::Invoke<void*>("il2cpp_object_get_class", o);
+    return k != nullptr;
+}
+
 float Dist3(const Unity::Vector3& a, const Unity::Vector3& b) {
     float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
     return std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -122,7 +128,7 @@ UnityResolve::Class* CoreClass(const char* name) {
     if (auto* core = UnityResolve::Get("UnityEngine.CoreModule.dll")) {
         if (auto* c = core->Get(name)) return c;
     }
-    return nullptr;
+    return UnityResolve::FindClass(name);
 }
 
 UnityResolve::Method* PickMethod(UnityResolve::Class* c, const char* name, size_t argc) {
@@ -137,17 +143,11 @@ UnityResolve::Method* PickMethod(UnityResolve::Class* c, const char* name, size_
 
 UnityResolve::Class* ClassOf(const char* name) {
     auto it = g_classCache.find(name);
-    if (it != g_classCache.end()) return it->second;
-    UnityResolve::Class* found = nullptr;
-    if (auto* asm_ = UnityResolve::Get("Assembly-CSharp.dll")) found = asm_->Get(name);
-    if (!found) {
-        for (auto* a : UnityResolve::assembly) {
-            if (!a) continue;
-            found = a->Get(name);
-            if (found) break;
-        }
-    }
-    g_classCache[name] = found;
+    if (it != g_classCache.end() && it->second) return it->second;
+    // Lazy resolution: populate only the requested class (no full
+    // enumeration). Do not cache nulls - a class may appear later.
+    UnityResolve::Class* found = UnityResolve::FindClass(name);
+    if (found) g_classCache[name] = found;
     return found;
 }
 
@@ -175,9 +175,7 @@ UnityResolve::Method* MethodOf(const char* cls, const char* method, const std::v
     UnityResolve::Method* m = nullptr;
     if (auto* c = ClassOf(cls)) m = c->Get<UnityResolve::Method>(method, args);
     if (!m) {
-        if (auto* core = UnityResolve::Get("UnityEngine.CoreModule.dll")) {
-            if (auto* c = core->Get(cls)) m = c->Get<UnityResolve::Method>(method, args);
-        }
+        if (auto* c = UnityResolve::FindClass(cls)) m = c->Get<UnityResolve::Method>(method, args);
     }
     return m && m->function ? m : nullptr;
 }
@@ -269,7 +267,7 @@ void* MainCameraPtr() {
 
 Unity::Vector3 TransformPos(void* tr) {
     Unity::Vector3 v{};
-    if (!tr) return v;
+    if (!ObjectAlive(tr)) return v;
     if (g_getPosInjected && g_getPosInjected->function) {
         g_getPosInjected->Invoke<void>(tr, &v);
         return v;
@@ -281,12 +279,12 @@ Unity::Vector3 TransformPos(void* tr) {
 }
 
 void* GetTransformOf(void* obj) {
-    if (!obj || !g_getTransform || !g_getTransform->function) return nullptr;
+    if (!ObjectAlive(obj) || !g_getTransform || !g_getTransform->function) return nullptr;
     return g_getTransform->Invoke<void*>(obj);
 }
 
 void* GoTransformOf(void* go) {
-    if (!go || !g_goGetTransform || !g_goGetTransform->function) return nullptr;
+    if (!ObjectAlive(go) || !g_goGetTransform || !g_goGetTransform->function) return nullptr;
     return g_goGetTransform->Invoke<void*>(go);
 }
 

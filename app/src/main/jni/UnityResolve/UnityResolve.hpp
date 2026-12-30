@@ -282,6 +282,66 @@ public:
 		return nullptr;
 	}
 
+	// Lazy init: register assemblies (names/images only, NO class/method
+	// enumeration). The full Init() enumeration of every class in every
+	// assembly stalled game startup (black splash), raced runtime class
+	// loading, and was a crash source. Classes are populated on demand
+	// by FindClass(), one at a time, only when actually requested.
+	static auto InitBasic(void* hmodule) -> void {
+		hmodule_ = hmodule;
+		pDomain = Invoke<void*>("il2cpp_domain_get");
+		Invoke<void*>("il2cpp_thread_attach", pDomain);
+		if (!assembly.empty()) return;
+		size_t nrofassemblies = 0;
+		const auto assemblies = Invoke<void**>("il2cpp_domain_get_assemblies", pDomain, &nrofassemblies);
+		if (!assemblies) return;
+		for (size_t i = 0; i < nrofassemblies; i++) {
+			const auto ptr = assemblies[i];
+			if (ptr == nullptr) continue;
+			auto* a = new Assembly{ .address = ptr };
+			const auto image = Invoke<void*>("il2cpp_assembly_get_image", ptr);
+			a->file = Invoke<const char*>("il2cpp_image_get_filename", image);
+			a->name = Invoke<const char*>("il2cpp_image_get_name", image);
+			assembly.push_back(a);
+		}
+	}
+
+	static auto FindClass(const std::string& strClass) -> Class* {
+		for (const auto a : assembly) {
+			if (const auto c = a->Get(strClass)) return c;
+		}
+		for (const auto a : assembly) {
+			const auto image = Invoke<void*>("il2cpp_assembly_get_image", a->address);
+			if (!image) continue;
+			const auto count = Invoke<int>("il2cpp_image_get_class_count", image);
+			for (int i = 0; i < count; i++) {
+				const auto pClass = Invoke<void*>("il2cpp_image_get_class", image, i);
+				if (pClass == nullptr) continue;
+				const auto* n = Invoke<const char*>("il2cpp_class_get_name", pClass);
+				if (!n || strClass != n) continue;
+				auto* pc = new Class();
+				pc->address = pClass;
+				pc->name = n;
+				if (const auto pp = Invoke<void*>("il2cpp_class_get_parent", pClass))
+					pc->parent = Invoke<const char*>("il2cpp_class_get_name", pp);
+				pc->namespaze = Invoke<const char*>("il2cpp_class_get_namespace", pClass);
+				a->classes.push_back(pc);
+				ForeachFields(pc, pClass);
+				ForeachMethod(pc, pClass);
+				void* i_class;
+				void* iter{};
+				do {
+					if ((i_class = Invoke<void*>("il2cpp_class_get_interfaces", pClass, &iter))) {
+						ForeachFields(pc, i_class);
+						ForeachMethod(pc, i_class);
+					}
+				} while (i_class);
+				return pc;
+			}
+		}
+		return nullptr;
+	}
+
     static auto Hook (const std::string& m_pClazz , const std::string& m_pMethod , const std::vector<std::string>& m_pArgs ,void* m_pDetour , void** m_pOriginal) -> void {
         for (const auto pAssembly : assembly) {
             for (const auto pClass : pAssembly->classes) {
