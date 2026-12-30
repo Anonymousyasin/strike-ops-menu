@@ -69,5 +69,6 @@ int DebugFlags();
 int CountEnemies();
 int CountAI();
 int CountLoot();
+int CountPlayers();
 
 } // namespace Ent

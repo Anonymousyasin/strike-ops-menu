@@ -54,6 +54,7 @@ public class Menu extends BaseMenu {
     public static float MENU_CORNER_RADIUS = 44f; // Sparta glass (22dp * 2 density-ish)
     boolean isExpanded = false;
     boolean overlayRequired;
+    boolean featuresPopulated = false;
 
     // ----------- Menu Layout ------------
 
@@ -249,6 +250,28 @@ public class Menu extends BaseMenu {
         }
         if (__scrollViewMenu != null) __scrollViewMenu.setVisibility(isExpanded ? View.VISIBLE : View.GONE);
         if (_bottomText_ref != null) _bottomText_ref.setVisibility(View.GONE);
+        // Populate the feature toggles (ESP Box/Line/Color) from native.
+        // This call was lost when the Java panel was retired for ImGui,
+        // which left the panel body empty.
+        if (__featureContainer != null && !featuresPopulated) {
+            featuresPopulated = true;
+            String featureJson = null;
+            try {
+                featureJson = GetFeatureList();
+            } catch (Throwable t) {
+                ModLog.e("Menu GetFeatureList() failed (native not ready?)", t);
+            }
+            if (featureJson == null || featureJson.isEmpty()) {
+                try {
+                    iTextView.add(__featureContainer,
+                            "Native features unavailable - see sparta_menu_log.txt");
+                } catch (Throwable ignored) {
+                }
+            } else {
+                featureList(featureJson, __featureContainer);
+            }
+            ModLog.i("Menu feature list populated");
+        }
         com.android.support.components.SpartanAnim.popIn(__mRootContainer);
     }
 

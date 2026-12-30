@@ -61,6 +61,9 @@ std::unordered_map<std::string, uintptr_t> g_fieldCache;
 
 std::vector<void*> g_enemies;
 std::vector<void*> g_ai;
+std::vector<void*> g_players; // PlayerData (PvP remote players)
+std::unordered_set<uintptr_t> g_teamGood; // GameObject addrs
+std::unordered_set<uintptr_t> g_teamBad;
 std::vector<std::pair<void*, std::string>> g_loot;
 std::vector<Snapshot> g_snapshot;
 
@@ -71,6 +74,7 @@ int g_debugFlags = 0;
 UnityResolve::Method* g_getPosInjected = nullptr;
 UnityResolve::Method* g_getPosPlain = nullptr;
 UnityResolve::Method* g_getTransform = nullptr;
+UnityResolve::Method* g_goGetTransform = nullptr; // GameObject.get_transform
 UnityResolve::Method* g_enemyBone = nullptr;
 UnityResolve::Method* g_w2s1 = nullptr;
 UnityResolve::Method* g_w2s2 = nullptr;
@@ -201,6 +205,9 @@ void InitResolve() {
     if (auto* comp = CoreClass("Component")) {
         g_getTransform = PickMethod(comp, "get_transform", 0);
     }
+    if (auto* go = CoreClass("GameObject")) {
+        g_goGetTransform = PickMethod(go, "get_transform", 0);
+    }
     if (auto* enemy = ClassOf("Enemy")) {
         g_enemyBone = PickMethod(enemy, "GetBoneTransform", 1);
     }
@@ -226,7 +233,11 @@ void InitResolve() {
 
 void* GameControllerObj() {
     if (!g_resolved.load(std::memory_order_acquire)) return nullptr;
-    if (g_staticController && g_staticController->static_field) {
+    // NOTE: do not gate on Field::static_field. UnityResolve sets it from
+    // il2cpp_field_get_offset<=0, but this Unity returns real static-storage
+    // offsets (>0), so the gate silently disabled both static reads
+    // (flags bit 32 clear / Player()==null in-match in user screenshots).
+    if (g_staticController) {
         void* out = nullptr;
         UnityResolve::Invoke<void>("il2cpp_field_static_get_value", g_staticController->address, &out);
         if (out) g_gameController = out;
@@ -236,7 +247,7 @@ void* GameControllerObj() {
 
 void* Player() {
     if (!g_resolved.load(std::memory_order_acquire)) return nullptr;
-    if (g_staticPlayer && g_staticPlayer->static_field) {
+    if (g_staticPlayer) { // see GameControllerObj note on static_field gate
         void* out = nullptr;
         UnityResolve::Invoke<void>("il2cpp_field_static_get_value", g_staticPlayer->address, &out);
         if (out) g_player = out;
@@ -270,6 +281,11 @@ Unity::Vector3 TransformPos(void* tr) {
 void* GetTransformOf(void* obj) {
     if (!obj || !g_getTransform || !g_getTransform->function) return nullptr;
     return g_getTransform->Invoke<void*>(obj);
+}
+
+void* GoTransformOf(void* go) {
+    if (!go || !g_goGetTransform || !g_goGetTransform->function) return nullptr;
+    return g_goGetTransform->Invoke<void*>(go);
 }
 
 Unity::Vector3 CameraPos() {
@@ -329,6 +345,9 @@ void RefreshCache() {
 
     g_enemies.clear();
     g_ai.clear();
+    g_players.clear();
+    g_teamGood.clear();
+    g_teamBad.clear();
     g_loot.clear();
 
     void* gb = GameControllerObj();
@@ -369,6 +388,23 @@ void RefreshCache() {
                     }
                 }
             }
+        }
+        // PvP remote players: GameController.all_players List<PlayerData> 0xF8
+        // (+ teamGoodList/teamBadList GameObject lists for team filtering)
+        {
+            void* allPlayers = *reinterpret_cast<void**>(
+                    reinterpret_cast<uintptr_t>(gb) + Off("GameController", "all_players", 0xF8));
+            ReadListItems(allPlayers, g_players);
+            void* good = *reinterpret_cast<void**>(
+                    reinterpret_cast<uintptr_t>(gb) + Off("GameController", "teamGoodList", 0x130));
+            std::vector<void*> goodRaw;
+            ReadListItems(good, goodRaw);
+            for (void* p : goodRaw) if (p) g_teamGood.insert(reinterpret_cast<uintptr_t>(p));
+            void* bad = *reinterpret_cast<void**>(
+                    reinterpret_cast<uintptr_t>(gb) + Off("GameController", "teamBadList", 0x138));
+            std::vector<void*> badRaw;
+            ReadListItems(bad, badRaw);
+            for (void* p : badRaw) if (p) g_teamBad.insert(reinterpret_cast<uintptr_t>(p));
         }
         // Boss oil drums (List<BossOilDrum>) at 0xC8
         void* drums = *reinterpret_cast<void**>(
@@ -508,6 +544,51 @@ void BuildSnapshot(int sw, int sh) {
         g_snapshot.push_back(std::move(s));
     }
 
+    // Remote PvP players (PlayerData.characterObj is a GameObject)
+    {
+        uintptr_t pdGoOff = Off("PlayerData", "characterObj", 0x30);
+        uintptr_t pdNameOff = Off("PlayerData", "name", 0x18);
+        void* localTr = GetTransformOf(Player());
+        int selfTeam = 0; // 1 = good, 2 = bad
+        if (localTr) {
+            for (void* pd : g_players) {
+                if (!pd) continue;
+                void* go = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(pd) + pdGoOff);
+                if (!go || GoTransformOf(go) != localTr) continue;
+                uintptr_t goAddr = reinterpret_cast<uintptr_t>(go);
+                if (g_teamGood.count(goAddr)) selfTeam = 1;
+                else if (g_teamBad.count(goAddr)) selfTeam = 2;
+                break;
+            }
+        }
+        for (void* pd : g_players) {
+            if (!pd) continue;
+            void* go = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(pd) + pdGoOff);
+            if (!go) continue;
+            uintptr_t goAddr = reinterpret_cast<uintptr_t>(go);
+            if (selfTeam == 1 && g_teamGood.count(goAddr)) continue;
+            if (selfTeam == 2 && g_teamBad.count(goAddr)) continue;
+            void* tr = GoTransformOf(go);
+            if (!tr) continue;
+            if (localTr && tr == localTr) continue; // self
+            Snapshot s;
+            s.obj = pd; s.kind = 3;
+            s.hp = 100.f; s.maxHp = 100.f;
+            s.feet = TransformPos(tr);
+            if (!std::isfinite(s.feet.x) || !std::isfinite(s.feet.y) || !std::isfinite(s.feet.z)) continue;
+            s.head = Unity::Vector3(s.feet.x, s.feet.y + 1.85f, s.feet.z);
+            s.hasHead = true;
+            s.dist = Dist3(s.feet, camPos);
+            ReadStringField(pd, pdNameOff, s.label);
+            if (s.label.empty()) s.label = "Player";
+            s.clsName = "PlayerData";
+            Unity::Vector2 sp{};
+            if (WorldToScreen(s.feet, sw, sh, sp)) { s.feetOn = true; s.feetX = sp.x; s.feetY = sp.y; }
+            if (WorldToScreen(s.head, sw, sh, sp)) { s.headOn = true; s.headX = sp.x; s.headY = sp.y; }
+            g_snapshot.push_back(std::move(s));
+        }
+    }
+
     uintptr_t trOff = Off("Transform", "m_LocalPosition", 0);
     (void)trOff;
     for (auto& pr : g_loot) {
@@ -536,5 +617,6 @@ int DebugFlags() { return g_debugFlags; }
 int CountEnemies() { return static_cast<int>(g_enemies.size()); }
 int CountAI() { return static_cast<int>(g_ai.size()); }
 int CountLoot() { return static_cast<int>(g_loot.size()); }
+int CountPlayers() { return static_cast<int>(g_players.size()); }
 
 } // namespace Ent

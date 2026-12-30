@@ -87,16 +87,16 @@ void FeatureModule::OnDraw(JNIEnv *env, jclass clazz, jobject draw_view, jobject
         // Visible diagnostic: tells the user (and us) the pipeline state
         // without needing log files. Disappears once ESP actually draws.
         char buf[128];
-        std::snprintf(buf, sizeof(buf), "ESP enemies=%d ai=%d drawn=0 flags=0x%X",
-                      Ent::CountEnemies(), Ent::CountAI(), Ent::DebugFlags());
+        std::snprintf(buf, sizeof(buf), "ESP enemies=%d ai=%d players=%d drawn=0 flags=0x%X",
+                      Ent::CountEnemies(), Ent::CountAI(), Ent::CountPlayers(), Ent::DebugFlags());
         draw.DrawText(Unity::Color(255.f, 255.f, 0.f, 255.f), buf,
                       Unity::Vector2(w * 0.5f, 90.f), 13.f);
     }
 
     static int s_frames = 0;
     if ((++s_frames % 300) == 0) {
-        SPLOGI("[esp] frame=%d enemies=%d ai=%d drawn=%d flags=0x%X",
-               s_frames, Ent::CountEnemies(), Ent::CountAI(), drawn, Ent::DebugFlags());
+        SPLOGI("[esp] frame=%d enemies=%d ai=%d players=%d drawn=%d flags=0x%X",
+               s_frames, Ent::CountEnemies(), Ent::CountAI(), Ent::CountPlayers(), drawn, Ent::DebugFlags());
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
